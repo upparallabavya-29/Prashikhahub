@@ -15,7 +15,7 @@ import type { Check } from './scenario2';
 const HOUR = 3_600_000;
 
 /** Marks for one sheet, in quarters. */
-function expectedQuarters(answers: string, key: string[]): number {
+export function expectedQuarters(answers: string, key: string[]): number {
   let total = 0;
   for (let i = 0; i < 150; i += 1) {
     const accepted = key[i]!;
@@ -26,7 +26,7 @@ function expectedQuarters(answers: string, key: string[]): number {
   }
   return total;
 }
-function expectedWrong(answers: string, key: string[]): number {
+export function expectedWrong(answers: string, key: string[]): number {
   let wrong = 0;
   for (let i = 0; i < 150; i += 1) if (key[i] !== '!' && answers[i] !== '-' && !key[i]!.includes(answers[i]!)) wrong += 1;
   return wrong;
@@ -42,7 +42,7 @@ const distOf = (marks: number[]): Dist => {
 };
 
 /** The normalisation formula from the brief, to two decimals, worked out independently. */
-function expectedNormalised(candidates: { shift: number; raw: number }[]): number[] {
+export function expectedNormalised(candidates: { shift: number; raw: number }[]): number[] {
   const overall = distOf(candidates.map((c) => c.raw));
   const byShift = new Map<number, Dist>();
   for (const shift of [1, 2, 3]) {

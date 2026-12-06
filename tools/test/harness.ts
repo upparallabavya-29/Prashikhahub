@@ -227,6 +227,11 @@ export async function startPlatform(options: { fixedPorts?: boolean } = {}) {
       timeoutMs: 40_000,
       log: () => {},
     },
+    /** Takes the Evaluation API off the network, as if the scoring services had been stopped. */
+    async stopEvaluation() {
+      evaluationServer.closeAllConnections();
+      await new Promise<void>((resolve) => evaluationServer.close(() => resolve()));
+    },
     async stop() {
       running = false;
       await pump;

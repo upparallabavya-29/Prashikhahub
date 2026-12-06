@@ -1,0 +1,61 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { scenario11 } from '../lib/scenario11';
+import { scenario12 } from '../lib/scenario12';
+import { scenario16 } from '../lib/scenario16';
+import { scenario8 } from '../lib/scenario8';
+import { startPlatform } from './harness';
+
+type Platform = Awaited<ReturnType<typeof startPlatform>>;
+
+function withPlatform(setup?: () => void, teardown?: () => void) {
+  const ref: { current?: Platform } = {};
+  beforeAll(async () => {
+    setup?.();
+    ref.current = await startPlatform();
+  });
+  afterAll(async () => {
+    await ref.current?.stop();
+    teardown?.();
+  });
+  return () => ref.current!;
+}
+
+describe('scenario 16: a corrupt sheet image does not block anything and someone is told (in-process stores)', () => {
+  const platform = withPlatform();
+  it('parks the corrupt sheets, scores everything behind them, raises an alert and accepts a rescan', async () => {
+    const report = await scenario16(platform().config, { seed: 16, scale: 120 });
+    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(report.checks.length).toBeGreaterThanOrEqual(10);
+  }, 180_000);
+});
+
+describe('scenario 8: unreadable sheets go to a review queue and scoring does not wait (in-process stores)', () => {
+  const platform = withPlatform();
+  it('scores the readable sheets at once, blocks normalisation until people have resolved the rest', async () => {
+    const report = await scenario8(platform().config, { seed: 8, scale: 150 });
+    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(report.checks.length).toBeGreaterThanOrEqual(10);
+  }, 180_000);
+});
+
+describe('scenario 11: a scoring worker crashes halfway through rescoring (in-process stores)', () => {
+  const previous = process.env.SCORING_BATCH_SIZE;
+  const platform = withPlatform(
+    () => void (process.env.SCORING_BATCH_SIZE = '40'),
+    () => (previous === undefined ? delete process.env.SCORING_BATCH_SIZE : void (process.env.SCORING_BATCH_SIZE = previous)),
+  );
+  it('finishes with every sheet rescored once and the right marks', async () => {
+    const report = await scenario11(platform().config, { seed: 11, scale: 240, scoringBatch: 40 });
+    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(report.checks.map((c) => c.name)).toContain('the worker really was killed during the rescoring');
+  }, 180_000);
+});
+
+describe('scenario 12: results go live at the minute and lookups survive the scoring services stopping (in-process stores)', () => {
+  const platform = withPlatform();
+  it('shows nothing before the minute, everything at it, and keeps answering with the Evaluation API down', async () => {
+    const report = await scenario12(platform().config, { seed: 12, scale: 150, stopScoring: () => platform().stopEvaluation(), rounds: 3 });
+    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(report.stopped).toBe('stopped by the test hook');
+  }, 180_000);
+});

@@ -23,7 +23,8 @@ import {
   sheets,
 } from './schema';
 
-const BATCH = 500;
+/** Sheets scored per database round trip; the environment can lower it so a test can stop a worker halfway. */
+const batchSize = () => Math.max(1, Number(process.env.SCORING_BATCH_SIZE) || 500);
 
 export interface ScoringHooks {
   /** Fault-injection point, called before each batch of sheets is scored. */
@@ -56,7 +57,7 @@ export async function scoreRange(db: Db, releaseId: number, fromOrdinal: number,
             and s.status in ('ingested', 'resolved') and s.answers is not null
             and not exists (select 1 from scores sc where sc.sheet_id = s.sheet_id and sc.answer_key_id = i.answer_key_id)
           order by s.ordinal
-          limit ${BATCH}`,
+          limit ${batchSize()}`,
     );
     if (rows.length === 0) return scored;
     const values = rows.map((r) => {
