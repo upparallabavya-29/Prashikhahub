@@ -1,0 +1,10 @@
+{
+  "name": "@parikshahub/cards",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "dependencies": {
+    "pdf-lib": "^1.17.1",
+    "qrcode-generator": "^1.4.4"
+  }
+}
