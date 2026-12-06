@@ -373,6 +373,25 @@ export async function emitRevision(db: Db, revision: number, batchSize = 500): P
   }
 }
 
+/**
+ * Announces a published revision again from the Evaluation service's own records (release results and
+ * explanations), for a read model that was lost or deleted. Nothing is changed here: the revision, its reason, its
+ * minute and every mark are read back exactly as they were stored. Consumers ignore what they already hold.
+ */
+export async function reannounceRevision(db: Db, actor: string, revision: number) {
+  const reset = await db.transaction(async (tx) => {
+    const t = tx as unknown as Db;
+    const [rev] = await t.select().from(resultRevisions).where(eq(resultRevisions.revision, revision)).for('update');
+    if (!rev) throw new HttpError(404, 'No such revision');
+    if (!rev.emitDone) throw new HttpError(409, 'This revision is still being announced for the first time');
+    await t.update(resultRevisions).set({ emitCursor: null, emitDone: false }).where(eq(resultRevisions.revision, revision));
+    await audit(t, 'info', actor, 'revision.reannounced', { revision });
+    return rev;
+  });
+  const sent = await emitRevision(db, revision);
+  return { revision, releaseId: reset.releaseId, results: sent };
+}
+
 /** Revisions whose announcement was interrupted, for the periodic sweeper. */
 export async function unfinishedRevisions(db: Db): Promise<number[]> {
   const rows = await db.select({ revision: resultRevisions.revision }).from(resultRevisions).where(eq(resultRevisions.emitDone, false)).orderBy(asc(resultRevisions.revision));

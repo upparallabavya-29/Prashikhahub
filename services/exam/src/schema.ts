@@ -102,3 +102,19 @@ export const activeAllocation = pgTable(
   },
   (t) => [check('active_allocation_singleton', sql`${t.id} = 1`)],
 );
+
+/**
+ * A centre taken out of service. One row per centre (a second cancellation is refused). `runId` is the run that
+ * moved its candidates; `cursor` and `done` record how much of the news has been announced, so a crash resumes.
+ */
+export const centreCancellations = pgTable('centre_cancellations', {
+  runId: uuid('run_id').primaryKey().references(() => allocationRuns.id),
+  previousRunId: uuid('previous_run_id').notNull().references(() => allocationRuns.id),
+  centre: text('centre').notNull().unique(),
+  reason: text('reason').notNull(),
+  requestedBy: text('requested_by').notNull(),
+  moved: integer('moved').notNull(),
+  cursor: text('cursor'),
+  done: boolean('done').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});

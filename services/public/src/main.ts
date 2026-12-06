@@ -30,6 +30,7 @@ if (mode === 'migrate') {
     cache,
     qrSecret: env('QR_SECRET'),
     rateLimitPerMinute: envInt('PUBLIC_RATE_LIMIT_PER_MINUTE', 120),
+    testControls: env('TEST_CONTROLS', '0') === '1',
   }).listen(port, () => log.info({ port }, 'public api listening'));
 } else {
   throw new Error(`Unknown mode ${mode}`);

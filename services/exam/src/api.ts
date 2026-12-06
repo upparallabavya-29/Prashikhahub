@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { requireRole } from '../../../packages/shared/src/auth';
+import { requireRole, type Principal } from '../../../packages/shared/src/auth';
 import { queryRows, type Db } from '../../../packages/shared/src/db';
 import { createApp, HttpError } from '../../../packages/shared/src/http';
 import type { Logger } from '../../../packages/shared/src/logger';
@@ -13,6 +13,7 @@ import {
   requestAllocation,
   verifyRun,
 } from './allocation-service';
+import { cancelCentre, emitCancellation, listCancellations } from './cancellation-service';
 import { generateCapacity, stateProfile } from './domain/capacity';
 
 const capacityBody = z.object({
@@ -76,12 +77,24 @@ export function examApp(db: Db, log: Logger) {
           db,
           sql`select a.applicant_id, a.centre, a.shift, a.seat_no from seat_assignments a
               join active_allocation x on x.run_id = a.run_id
-              where not a.refused and a.applicant_id > ${after} order by a.applicant_id limit ${limit}`,
+              where a.applicant_id > ${after} order by a.applicant_id limit ${limit}`,
         );
         res.json({
           seats: rows.map((r) => ({ applicantId: r.applicant_id, centre: r.centre, shift: r.shift, seatNo: r.seat_no })),
           next: rows.length === limit ? rows[rows.length - 1]!.applicant_id : null,
         });
+      });
+      // A centre cancels: only its candidates move. Announced to cards, evaluation and notifications by events.
+      app.post('/api/admin/centres/:centre/cancel', requireRole('controller'), async (req, res) => {
+        const body = z.object({ reason: z.string().min(1).max(500) }).parse(req.body);
+        const actor = (res.locals.principal as Principal).subject;
+        const result = await cancelCentre(db, actor, z.string().min(1).max(100).parse(req.params.centre), body.reason);
+        // The outbox relay carries the announcement; a crash here is finished by the worker's sweep.
+        await emitCancellation(db, result.runId).catch((error) => log.error({ error }, 'cancellation announcement will be finished by the sweeper'));
+        res.status(201).json(result);
+      });
+      app.get('/api/admin/cancellations', requireRole('controller', 'helpdesk'), async (_req, res) => {
+        res.json({ cancellations: await listCancellations(db) });
       });
       app.get('/api/admin/allocations/:id/verify', requireRole('controller'), async (req, res) => {
         const report = await verifyRun(db, z.uuid().parse(req.params.id));

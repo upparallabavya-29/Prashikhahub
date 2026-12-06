@@ -5,7 +5,7 @@
  * corrupt sheets must be parked (not scored, not lost), an alert must reach the people who watch the audit
  * log, and the release must refuse to be normalised or published until a good rescan replaces them.
  */
-import { evaluationBase, failureStatus, hubUpload, progressOf, waitBatchIngested, waitScored } from './evaluation-helpers';
+import { evaluationBase, failureStatus, hubUpload, waitBatchIngested, waitScored } from './evaluation-helpers';
 import { connectPlatform, type PlatformConfig } from './platform';
 import type { Check } from './scenario2';
 

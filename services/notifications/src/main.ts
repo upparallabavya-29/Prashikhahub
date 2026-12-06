@@ -6,7 +6,7 @@ import { connectDb, migrateDb } from '../../../packages/shared/src/db';
 import { crashPoint, redisFlagStore } from '../../../packages/shared/src/flags';
 import { createLogger } from '../../../packages/shared/src/logger';
 import { notificationsApp } from './api';
-import { defaultConfig, dispatch, dispatchDepartments, applyRevisionEvent, releaseDue, sweepUnconfirmed, type NotifyDeps } from './service';
+import { defaultConfig, dispatch, dispatchDepartments, applyRevisionEvent, applySeatChangeEvent, releaseDue, sweepUnconfirmed, type NotifyDeps } from './service';
 
 const mode = process.argv[2] ?? 'api';
 const log = createLogger(`notifications-${mode}`);
@@ -20,6 +20,7 @@ if (mode === 'migrate') {
   if (mode === 'api') {
     const broker = await connectRabbit(env('RABBITMQ_URL'), log);
     await broker.consume('notifications.results', (event) => applyRevisionEvent(db, event));
+    await broker.consume('notifications.seats', (event) => applySeatChangeEvent(db, event));
     const port = envInt('PORT', 3006);
     notificationsApp(db, log, {
       flags,

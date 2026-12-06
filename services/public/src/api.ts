@@ -15,6 +15,8 @@ export interface PublicDeps {
   qrSecret: string;
   /** Requests allowed per client address per minute on the public lookups. */
   rateLimitPerMinute: number;
+  /** Lets a scenario delete the result read model, to prove it can be rebuilt from the Evaluation service's history. */
+  testControls?: boolean;
 }
 
 const lookupQuery = z.object({ applicantId: z.string().min(1).max(100), dob: z.iso.date() });
@@ -61,6 +63,18 @@ export function publicApp(db: Db, log: Logger, deps: PublicDeps) {
         if (!page) return void res.status(404).json({ error: 'That revision is not published' });
         res.json(page);
       });
+
+      if (deps.testControls) {
+        // Scenario 18: the merit list and result lookups are deleted. Nothing is kept; the Evaluation service
+        // re-announces its revisions and this read model is rebuilt from those events alone.
+        app.post('/api/admin/publication/wipe', requireRole('controller'), async (_req, res) => {
+          await db.transaction(async (tx) => {
+            await tx.execute(sql`delete from result_rows`);
+            await tx.execute(sql`delete from revisions`);
+          });
+          res.json({ wiped: true, counts: await readModelCounts(db) });
+        });
+      }
 
       // Staff views of the read models.
       app.get('/api/admin/publication', requireRole('controller', 'board', 'helpdesk'), async (_req, res) => {

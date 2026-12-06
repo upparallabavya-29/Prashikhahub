@@ -23,14 +23,18 @@ export const notifications = pgTable(
   {
     id: bigserial('id', { mode: 'number' }).primaryKey(),
     applicantId: text('applicant_id').notNull(),
+    /** What the notification is about: a result revision number, or for a seat change the number of the allocation run that moved the candidate. */
     revision: integer('revision').notNull(),
+    kind: text('kind', { enum: ['result', 'seat'] }).notNull().default('result'),
+    /** For a seat change: where the candidate was and where they are now. */
+    detail: jsonb('detail'),
     status: text('status', { enum: ['held', 'active'] }).notNull().default('held'),
     /** Corrections go before the first announcement. */
     priority: smallint('priority').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex('notifications_candidate_revision_uq').on(t.applicantId, t.revision),
+    uniqueIndex('notifications_candidate_kind_revision_uq').on(t.applicantId, t.kind, t.revision),
     index('notifications_held_idx').on(t.revision, t.id).where(sql`${t.status} = 'held'`),
   ],
 );

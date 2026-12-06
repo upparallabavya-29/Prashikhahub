@@ -68,6 +68,11 @@ export const queues = {
     prefetch: 4,
     retryDelaysMs: [1_000, 5_000, 30_000, 120_000],
   },
+  'notifications.seats': {
+    types: ['allocation.centre-cancelled'],
+    prefetch: 4,
+    retryDelaysMs: [1_000, 5_000, 30_000, 120_000],
+  },
   'notifications.results': {
     types: ['results.revision-published'],
     prefetch: 4,

@@ -237,7 +237,7 @@ export async function emitSeats(db: Db, runId: string, batchSize = 1000): Promis
       const page = await queryRows<{ applicant_id: string; centre: string; shift: number; seat_no: number }>(
         t,
         sql`select applicant_id, centre, shift, seat_no from seat_assignments
-            where run_id = ${runId} and not refused and applicant_id > ${publication.cursor ?? ''}
+            where run_id = ${runId} and applicant_id > ${publication.cursor ?? ''}
             order by applicant_id limit ${batchSize}`,
       );
       if (page.length > 0) {

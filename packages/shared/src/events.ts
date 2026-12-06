@@ -92,6 +92,28 @@ export const eventSchemas = {
   'allocation.seats': {
     1: z.object({ runId: z.uuid(), runSeq: z.number().int().positive(), seats: z.array(seatSchema).min(1).max(2000) }),
   },
+  /** A centre was cancelled: only the candidates who had to move, each with where they were and where they are now. */
+  'allocation.centre-cancelled': {
+    1: z.object({
+      runId: z.uuid(),
+      runSeq: z.number().int().positive(),
+      centre: z.string().min(1),
+      reason: z.string().min(1),
+      moves: z
+        .array(
+          z.object({
+            applicantId: z.string().min(1),
+            fromCentre: z.string().min(1),
+            fromShift: shift,
+            toCentre: z.string().min(1),
+            toShift: shift,
+            seatNo: z.number().int().positive(),
+          }),
+        )
+        .min(1)
+        .max(1000),
+    }),
+  },
   'cards.render-bulk': {
     1: z.object({ fromOrdinal: z.number().int().nonnegative(), toOrdinal: z.number().int().positive() }),
   },

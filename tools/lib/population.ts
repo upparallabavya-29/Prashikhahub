@@ -13,9 +13,9 @@ export interface Seat {
  * Registers, announces and allocates a small population, then waits until the Evaluation
  * service has heard every seat through events. Returns every seat.
  */
-export async function preparePopulation(platform: Platform, config: PlatformConfig, seed: number, count: number) {
+export async function preparePopulation(platform: Platform, config: PlatformConfig, seed: number, count: number, options: { headroom?: number } = {}) {
   const expected = await loadApplicants(platform, config, seed, count);
-  const capacity = await createCapacity(platform, capacityFor(expected, seed));
+  const capacity = await createCapacity(platform, capacityFor(expected, seed, options.headroom));
   const run = await allocateAndVerify(platform, capacity, expected);
   if (run.verification.status !== 'active') throw new Error(`Allocation did not complete: ${run.verification.status}`);
   const seats: Seat[] = [];

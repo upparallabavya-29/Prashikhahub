@@ -39,14 +39,15 @@ export async function loadApplicants(platform: Platform, config: PlatformConfig,
 }
 
 /** The state profile at full size; otherwise capacity about 5% above demand. */
-export function capacityFor(applicants: number, seed: number): CapacityProfile {
+/** `headroom` is total seats over applicants; a scenario that cancels a centre needs more than the default. */
+export function capacityFor(applicants: number, seed: number, headroom = 1.05): CapacityProfile {
   // Capacity is fixed at full size (924,105 seats); the run seed varies applicants.
   if (applicants === FULL_SCALE) return stateProfile;
   const centres = 30;
-  const average = (applicants * 1.05) / (centres * 3);
+  const average = (applicants * headroom) / (centres * 3);
   const maxSeats = Math.ceil(average * 1.4);
   if (maxSeats > 1200) {
-    return { ...stateProfile, seed, centres: Math.min(450, Math.ceil((applicants * 1.15) / 2100)) };
+    return { ...stateProfile, seed, centres: Math.min(450, Math.ceil((applicants * Math.max(1.15, headroom)) / 2100)) };
   }
   return { seed, centres, districts: 30, minSeats: Math.max(40, Math.floor(average * 0.8)), maxSeats: Math.max(60, maxSeats) };
 }

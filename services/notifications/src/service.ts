@@ -7,7 +7,7 @@ import type { FlagStore } from '../../../packages/shared/src/flags';
 import { consumeOnce } from '../../../packages/shared/src/outbox';
 import { sign } from '../../../packages/shared/src/signature';
 import { departmentSecretFor } from './department-secret';
-import { departments, notificationAudit, notifications, revisionsSeen, type Channel } from './schema';
+import { deliveries, departments, notificationAudit, notifications, revisionsSeen, type Channel } from './schema';
 
 export interface NotifyConfig {
   /** Claimed per pass. */
@@ -86,6 +86,40 @@ export async function applyRevisionEvent(db: Db, envelope: Envelope) {
       .update(revisionsSeen)
       .set({ received: sql`${revisionsSeen.received} + ${inserted.length}` })
       .where(eq(revisionsSeen.revision, p.revision));
+  });
+}
+
+/** A seat change must reach the candidate at once; it goes ahead of result messages. */
+const SEAT_PRIORITY = 20;
+
+/**
+ * A centre was cancelled: each candidate who had to move gets one notification about it. The unique key is
+ * (candidate, kind, allocation run), so a repeated or redelivered event cannot make a second one, and the delivery
+ * row is unique per channel, so no channel can carry it twice. Seat changes are not held: they are sent now.
+ */
+export async function applySeatChangeEvent(db: Db, envelope: Envelope) {
+  const p = parsePayload('allocation.centre-cancelled', envelope);
+  await consumeOnce(db, 'notifications.seats', envelope.id, async (tx) => {
+    const inserted = await tx
+      .insert(notifications)
+      .values(
+        p.moves.map((m) => ({
+          applicantId: m.applicantId,
+          revision: p.runSeq,
+          kind: 'seat' as const,
+          status: 'active' as const,
+          priority: SEAT_PRIORITY,
+          detail: { centre: p.centre, reason: p.reason, fromCentre: m.fromCentre, fromShift: m.fromShift, toCentre: m.toCentre, toShift: m.toShift, seatNo: m.seatNo },
+        })),
+      )
+      .onConflictDoNothing()
+      .returning({ id: notifications.id, applicantId: notifications.applicantId });
+    if (inserted.length > 0) {
+      await tx
+        .insert(deliveries)
+        .values(inserted.map((n) => ({ notificationId: n.id, applicantId: n.applicantId, channel: 'sms' as const, priority: SEAT_PRIORITY })))
+        .onConflictDoNothing();
+    }
   });
 }
 
@@ -205,14 +239,18 @@ export async function dispatch(db: Db, deps: NotifyDeps, channel: Channel): Prom
           for update skip locked)
         returning d.id, d.applicant_id, d.notification_id, d.attempts`,
   );
-  const revisionOf = new Map<number, number>();
+  const textOf = new Map<number, string>();
   const send = async (row: Claimed) => {
     await takeSlot(deps, channel);
-    let revision = revisionOf.get(row.notification_id);
-    if (revision === undefined) {
-      const [n] = await db.select({ revision: notifications.revision }).from(notifications).where(eq(notifications.id, row.notification_id));
-      revision = n!.revision;
-      revisionOf.set(row.notification_id, revision);
+    let text = textOf.get(row.notification_id);
+    if (text === undefined) {
+      const [n] = await db.select({ revision: notifications.revision, kind: notifications.kind, detail: notifications.detail }).from(notifications).where(eq(notifications.id, row.notification_id));
+      const d = (n!.detail ?? {}) as { toCentre?: string; toShift?: number };
+      text =
+        n!.kind === 'seat'
+          ? `ParikshaHub: your exam centre has changed to ${d.toCentre}, shift ${d.toShift}. Your earlier admit card is no longer valid; download the new one.`
+          : `ParikshaHub: result revision ${n!.revision} is now available. Sign in with your applicant ID and date of birth to see it.`;
+      textOf.set(row.notification_id, text);
     }
     let outcome: { kind: 'accepted'; providerId: string } | { kind: 'retry'; afterMs: number; error: string; countAttempt: boolean } | { kind: 'fatal'; error: string };
     try {
@@ -221,7 +259,7 @@ export async function dispatch(db: Db, deps: NotifyDeps, channel: Channel): Prom
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           to: phoneFor(row.applicant_id),
-          text: `ParikshaHub: result revision ${revision} is now available. Sign in with your applicant ID and date of birth to see it.`,
+          text,
           idempotencyKey: `delivery-${row.id}`,
         }),
         signal: AbortSignal.timeout(10_000),
@@ -408,10 +446,10 @@ export async function summary(db: Db) {
 }
 
 export async function candidateNotifications(db: Db, applicantId: string) {
-  return queryRows<{ revision: number; status: string; channel: string | null; delivery: string | null }>(
+  return queryRows<{ revision: number; kind: string; status: string; channel: string | null; delivery: string | null }>(
     db,
-    sql`select n.revision, n.status, d.channel, d.status as delivery from notifications n left join deliveries d on d.notification_id = n.id
-        where n.applicant_id = ${applicantId} order by n.revision, d.channel`,
+    sql`select n.revision, n.kind, n.status, d.channel, d.status as delivery from notifications n left join deliveries d on d.notification_id = n.id
+        where n.applicant_id = ${applicantId} order by n.kind, n.revision, d.channel`,
   );
 }
 

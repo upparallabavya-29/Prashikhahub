@@ -105,7 +105,8 @@ PostgreSQL installed on the machine. On Windows, load the project-local cache se
 npm ci
 npm run typecheck
 npm run lint
-npm test                      # 69 tests, about 5 minutes; run it alone (it is sensitive to CPU contention)
+npm test                      # 70 tests; about 5 minutes with enough free RAM, 15 minutes with 3 workers on 0.6 GB free; run it alone
+                              # if it aborts with "out of memory" while little RAM is free: node node_modules\vitest\vitest.mjs run --maxWorkers=3
 npx tsx tools/bench-allocation.ts 900000    # allocation speed in memory (needs ~4 GB free)
 npx tsx tools/bench-cards.ts 300            # admit-card rendering speed, one process
 npm run build:web

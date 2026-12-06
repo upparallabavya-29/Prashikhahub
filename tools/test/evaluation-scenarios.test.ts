@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { scenario11 } from '../lib/scenario11';
 import { scenario12 } from '../lib/scenario12';
 import { scenario16 } from '../lib/scenario16';
+import { scenario18 } from '../lib/scenario18';
 import { scenario8 } from '../lib/scenario8';
 import { startPlatform } from './harness';
 
@@ -58,4 +59,13 @@ describe('scenario 12: results go live at the minute and lookups survive the sco
     expect(report.checks.filter((c) => !c.passed)).toEqual([]);
     expect(report.stopped).toBe('stopped by the test hook');
   }, 180_000);
+});
+
+describe('scenario 18: the merit list is deleted and rebuilt from history (in-process stores)', () => {
+  const platform = withPlatform();
+  it('rebuilds the public read model from the Evaluation service’s stored revisions, identical to what was published', async () => {
+    const report = await scenario18(platform().config, { seed: 18, scale: 120 });
+    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(report.snapshotBytes).toBeGreaterThan(10_000);
+  }, 240_000);
 });

@@ -8,6 +8,13 @@
       "when": 1796542944610,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796569797636,
+      "tag": "0001_seat_notifications",
+      "breakpoints": true
     }
   ]
 }

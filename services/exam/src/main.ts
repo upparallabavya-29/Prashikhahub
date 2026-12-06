@@ -7,6 +7,7 @@ import { createLogger } from '../../../packages/shared/src/logger';
 import { startOutboxRelay } from '../../../packages/shared/src/outbox';
 import { applyEligibility, emitSeats, runAllocation, unfinishedSeatRuns } from './allocation-service';
 import { examApp } from './api';
+import { emitCancellation, unfinishedCancellations } from './cancellation-service';
 
 const mode = process.argv[2] ?? 'api';
 const log = createLogger(`exam-${mode}`);
@@ -33,6 +34,14 @@ if (mode === 'migrate') {
           for (const runId of runs) await emitSeats(db, runId);
         })
         .catch((error) => log.error({ error }, 'seat announcement sweep failed'));
+    }, 10_000).unref();
+    // The same for the news of a cancelled centre.
+    setInterval(() => {
+      unfinishedCancellations(db)
+        .then(async (runs) => {
+          for (const runId of runs) await emitCancellation(db, runId);
+        })
+        .catch((error) => log.error({ error }, 'cancellation announcement sweep failed'));
     }, 10_000).unref();
     log.info('allocation worker ready');
   } else {

@@ -10,7 +10,7 @@ import type { Logger } from '../../../packages/shared/src/logger';
 import type { ObjectStore } from '../../../packages/shared/src/objectstore';
 import { batchStatus, completeBatch, openBatch, receivePart, resolveSheet, reviewQueue } from './ingest';
 import { addKey, createRelease, getRelease } from './keys';
-import { normaliseRelease, releaseProgress, scheduleRevision, traceMarks } from './scoring-service';
+import { normaliseRelease, reannounceRevision, releaseProgress, scheduleRevision, traceMarks } from './scoring-service';
 import { answerKeys, auditLog, keyReleases, releaseStats, resultRevisions, scores, sheets } from './schema';
 
 export interface EvaluationDeps {
@@ -121,6 +121,11 @@ export function evaluationApp(db: Db, log: Logger, deps: EvaluationDeps) {
       });
       app.get('/api/admin/revisions', requireRole('board', 'controller', 'helpdesk'), async (_req, res) => {
         res.json({ revisions: await db.select().from(resultRevisions).orderBy(desc(resultRevisions.revision)) });
+      });
+
+      // Sends a published revision to the read models again, from stored history: how a lost merit list is rebuilt.
+      app.post('/api/admin/revisions/:revision/reannounce', requireRole('board', 'controller'), async (req, res) => {
+        res.json(await reannounceRevision(db, who(res), idParam(req.params.revision)));
       });
 
       // ---- review queue ----

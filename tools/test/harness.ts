@@ -31,6 +31,7 @@ import { httpGateway } from '../../services/registration/src/gateway-client';
 import { notificationsApp } from '../../services/notifications/src/api';
 import {
   applyRevisionEvent as applyNotificationRevision,
+  applySeatChangeEvent,
   defaultConfig,
   dispatch,
   dispatchDepartments,
@@ -102,6 +103,7 @@ export async function startPlatform(options: { fixedPorts?: boolean } = {}) {
   await broker.consume('public.cards', (e) => applyCardEvent(publicDb.db, e));
   await broker.consume('public.results', (e) => applyResultsEvent(publicDb.db, cache, e));
   await broker.consume('notifications.results', (e) => applyNotificationRevision(notify.db, e));
+  await broker.consume('notifications.seats', (e) => applySeatChangeEvent(notify.db, e));
 
   let registrationUrl = '';
   let evaluationUrl = '';
@@ -142,7 +144,7 @@ export async function startPlatform(options: { fixedPorts?: boolean } = {}) {
   const examServer = createServer(examApp(exam.db, log));
   const evaluationServer = createServer(evaluationApp(evaluation.db, log, { clock, store, flags, testControls: true }));
   const cardsServer = createServer(cardsApp(cards.db, log, { store, flags, testControls: true }));
-  const publicServer = createServer(publicApp(publicDb.db, log, { clock, cache, qrSecret, rateLimitPerMinute: 1_000_000 }));
+  const publicServer = createServer(publicApp(publicDb.db, log, { clock, cache, qrSecret, rateLimitPerMinute: 1_000_000, testControls: true }));
   const notificationsServer = createServer(notificationsApp(notify.db, log, { flags, receiptSecret: vendorSecret, testControls: true }));
   notificationsUrl = await listen(notificationsServer, port('notifications'));
   registrationUrl = await listen(registrationServer, port('registration'));
