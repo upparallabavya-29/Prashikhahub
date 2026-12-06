@@ -23,7 +23,17 @@ publication, notifications and department integration.
 | 9. Objections and refunds | `tools/test/objections.test.ts` | each charged once, each upheld refunded exactly once under lost answers and parallel workers | 12,000 objections |
 | 10. Key revision, rescoring, normalisation | `tools/test/evaluation.test.ts` | 3 answers changed + 1 dropped: affected sheets rescored under the right key, formula checked by an independent calculation, numbered revisions with explanations | |
 | 13. Notifications through a lossy SMS vendor | `tools/test/notifications.test.ts` | everyone reached, only the dropped re-sent via WhatsApp, none twice on a channel, worker killed after accept, 40 departments | 9 lakh in 30 minutes (not achievable through one 100/s SMS line: see docs/operations.md) |
-| 3, 6, 8, 11, 12, 14-18 | — | not implemented as scenarios (see docs/solution.md for what exists and what does not) | |
+| 3. Centre cancellation | `tools/test/centre-cancellation.test.ts`, `services/exam/test/cancellation.test.ts` | only the cancelled centre's candidates move, nobody else disturbed, cards reissued, old QR invalid, one SMS each, 4,000 random cases against an exhaustive oracle | 900 movers at 9 lakh |
+| 6. Admit-card queue under load | `tools/test/cards-scenarios.test.ts` | every request answered with a position while generation is held, positions never worse, everyone ends with a PDF | thousands of concurrent candidates |
+| 8. Review queue | `tools/test/evaluation-scenarios.test.ts` | unreadable sheets keyed by people while readable ones are scored; normalisation waits | |
+| 11. Scoring worker crash | `tools/test/evaluation-scenarios.test.ts` | killed halfway through a re-score, resumed, nothing scored twice | 3 lakh sheets; a real process kill |
+| 12. Result day | `tools/test/evaluation-scenarios.test.ts` | nothing visible before the minute, everyone at it, lookups with the Evaluation API stopped | 20 lakh lookups |
+| 14. Corrected revision | `tools/test/late-data-scenarios.test.ts` | wrong shift statistics found and corrected as revision 2, ranks change, revision 1 untouched, every department told, one that was down too | a real day of outage |
+| 15. Offline attendance | `tools/test/late-data-scenarios.test.ts` | marks 6 hours late, shuffled and repeated; latest-made wins; absent candidates' sheets held, not scored | |
+| 16. Corrupt sheet | `tools/test/evaluation-scenarios.test.ts` | parked, alert raised, nothing behind it blocked, rescan accepted | |
+| 17. Event versioning | `tools/test/late-data-scenarios.test.ts`, `packages/shared/test/events.test.ts` | both shapes interleaved, unknown version dead-lettered, nothing blocked | |
+| 18. Merit list rebuilt | `tools/test/evaluation-scenarios.test.ts` | wiped and rebuilt from history; identical to the published one | 9 lakh rows |
+| Invariant 4 under random sequences | `services/evaluation/test/sheets-property.test.ts` | 150 generated sequences against a model; fails when a bug is planted | |
 
 ## Run the stack (needs Docker with Compose)
 
@@ -70,7 +80,7 @@ flattening from about 8 to 32 concurrent users, with latency then growing in pro
 number does and does not mean, and where it struggles are in [docs/operations.md](docs/operations.md#result-lookup-load-test-measured);
 the raw output is [docs/load-test-results.json](docs/load-test-results.json).
 
-Scenario numbers: 1, 2, 4, 5, 7, 9, 10, 13. Each prints a JSON report with every check and its evidence and exits 1 if
+Scenario numbers: 1 to 18 (all of them). Scenario 12 takes `--stop-scoring` to wait while you stop the Evaluation containers; scenario 17 counts dead letters through RabbitMQ's management API. Each prints a JSON report with every check and its evidence and exits 1 if
 any check failed. A report says **"requires 9 lakh"** unless the run was that large. Scenarios assume an empty stack for
 their own data: for repeated runs use `docker compose down -v` first.
 

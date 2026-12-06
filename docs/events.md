@@ -28,6 +28,9 @@ Rules for change:
 - Payload schemas ignore fields they do not know, so a consumer survives a producer that adds a field.
 - A change that is not additive needs a new `version`. Producers publish the latest version; consumers accept every version in
   the catalogue, so old and new producers can run side by side during a deployment. Only `applicants.eligible` has two versions so far.
+  Scenario 17 runs both shapes interleaved on the same queues, then adds a version nobody knows and a damaged payload: Exam uses only
+  the fields common to both, Cards and Evaluation take a version 1 message as "no profile yet" and wait, and the two unusable
+  messages are dead-lettered without holding up what follows. `packages/shared/test/events.test.ts` pins the rules.
 - An unreadable message, an unknown type or version, or an invalid payload can never succeed. It is a *poison message*:
   it goes straight to `<queue>.dead`, with the reason in the `x-error` header, and is not retried.
 
@@ -97,6 +100,24 @@ An applicant has paid, or been waived the fee, and may take the exam.
 | Consumers | `cards.subjects`, `evaluation.subjects` |
 | Version 1 | `runId`, `runSeq`, `seats[]` of `{ applicantId, centre, shift, seatNo }` |
 | Effect | Cards fills in centre and shift and queues the card (bulk lane). A seat from a run that is no longer the newest (`runSeq` lower) is ignored. A replaced seat makes the old card stale (`admitcard.invalidated`). Evaluation learns each candidate's shift. |
+
+### `allocation.centre-cancelled`
+
+| | |
+|---|---|
+| Producer | Exam (`emitCancellation`), in the same transaction as the cursor that records how far the news has been announced, right after `allocation.seats` for the same movers. Pages of up to 500 movers. |
+| Consumers | `notifications.seats` |
+| Version 1 | `runId`, `runSeq`, `centre`, `reason`, `moves[]` (1 to 1,000) of `{ applicantId, fromCentre, fromShift, toCentre, toShift, seatNo }` |
+| Effect | Notifications makes one seat-change notification per mover. The key is (candidate, kind, run), so a repeated event makes no second one, and the delivery row is unique per channel. Seat changes are not held and go ahead of result messages (priority 20). The new seat itself reaches Cards and Evaluation through `allocation.seats`. |
+
+### `attendance.recorded`
+
+| | |
+|---|---|
+| Producer | Exam (`POST /api/centre/attendance`), in the transaction that stores the marks. Only candidates whose believed state changed are announced. |
+| Consumers | `evaluation.subjects` |
+| Version 1 | `records[]` (1 to 1,000) of `{ applicantId, status: present or absent, markedAt }`, where `markedAt` is when the invigilator made the mark |
+| Effect | Evaluation keeps the mark with the newest `markedAt` per candidate and ignores any older one, so late, repeated or reordered messages cannot matter. A candidate who is now absent has their sheet held back (flagged, not scored, left out of normalisation); one who is present after all gets it back and it is scored once. Candidates are serialised by an advisory lock shared with ingestion, so a sheet arriving at the same moment cannot slip through. |
 
 ### `cards.render-bulk`
 
@@ -172,11 +193,12 @@ The attempt number travels in the `x-attempt` header.
 | `cards.subjects` | `applicants.eligible`, `allocation.seats`, `applicant.photo-updated` | 4 | 1 s, 5 s, 30 s, 2 min | |
 | `cards.render.bulk` | `cards.render-bulk` | 1 | 2 s, 10 s, 1 min | Heavy lane; can be paused. |
 | `cards.render.urgent` | `cards.render-urgent` | 4 | 0.5 s, 2 s, 10 s | Replacement cards; never waits behind the bulk lane. |
-| `evaluation.subjects` | `applicants.eligible`, `allocation.seats` | 4 | 1 s, 5 s, 30 s, 2 min | |
+| `evaluation.subjects` | `applicants.eligible`, `allocation.seats`, `attendance.recorded` | 4 | 1 s, 5 s, 30 s, 2 min | |
 | `evaluation.ingest` | `scans.batch-uploaded` | 2 | 2 s, 10 s, 1 min | |
 | `evaluation.scoring` | `scoring.requested` | 2 | 2 s, 10 s, 1 min | |
 | `public.cards` | `admitcards.ready`, `admitcard.invalidated` | 8 | 1 s, 5 s, 30 s, 2 min | |
 | `public.results` | `results.revision-published` | 4 | 1 s, 5 s, 30 s, 2 min | |
+| `notifications.seats` | `allocation.centre-cancelled` | 4 | 1 s, 5 s, 30 s, 2 min | Seat changes are urgent and must not wait behind result notifications. |
 | `notifications.results` | `results.revision-published` | 4 | 1 s, 5 s, 30 s, 2 min | Its own queue so that a slow notifier cannot delay the public read model. |
 
 Every process declares all queues before it publishes, so an event is never routed nowhere because its consumer has not started.
@@ -234,7 +256,7 @@ Watch the depth of every `.dead` queue; any non-zero depth is an alert (see [ope
 | `POST /charges`, `GET /charges/{orderId}` and `POST /refunds` | Registration to Gateway | A question or a request needing an answer. Refunds carry an ID the gateway honours once (`RFD-<id>`), so an unanswered request can be repeated. |
 | Scanning hub uploads | Hub to Evaluation | Large files, resumable per file against a manifest of checksums. The event `scans.batch-uploaded` starts the next stage once the upload is complete. |
 | SMS / WhatsApp `POST /v1/messages` | Notifications to vendor | Sent with `idempotencyKey = delivery-<id>`. Acceptance is not delivery; the vendor's receipt comes back at `POST /api/webhooks/{channel}/receipt` signed with `x-vendor-signature`. A message with no receipt in time is marked `unconfirmed` and falls back from SMS to WhatsApp. |
-| Department notice | Notifications to each department | One signed notice per department and revision, sent at the announced minute, retried with backoff, then parked as `dead` for a person to requeue. See `webhooks.departmentNotice` in [openapi.yaml](openapi.yaml) for the signature recipe. |
+| Department notice | Notifications to each department | One signed notice per department and revision, sent at the announced minute, retried with backoff, then parked as `dead` for a person to requeue. The body is `{ noticeId, revision, publishAt, reason, candidates, correction, candidatesChanged, meritList }`: `correction` is true for every revision after the first and `candidatesChanged` is how many candidates' results it changed. See `webhooks.departmentNotice` in [openapi.yaml](openapi.yaml) for the signature recipe. |
 
 ## Adding or changing an event
 

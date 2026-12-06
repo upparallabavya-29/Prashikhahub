@@ -883,6 +883,10 @@ paths:
                   required: ['1', '2', '3']
                   description: Key id for each shift
                   properties: { '1': { type: integer }, '2': { type: integer }, '3': { type: integer } }
+                normalisationVersion:
+                  type: string
+                  pattern: '^norm-[A-Za-z0-9.]{1,20}$'
+                  description: Only when the way marks are normalised was itself corrected; the same keys may then be released again under a new version (scenario 14). Default is the current version.
       responses:
         '201': { description: Release id, content: { application/json: { schema: { type: object, properties: { releaseId: { type: integer } } } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -958,7 +962,7 @@ paths:
       servers: [{ url: 'http://localhost:3003' }]
       tags: [evaluation]
       summary: Sheets waiting for a person (expert, controller)
-      parameters: [{ name: status, in: query, schema: { type: string, enum: [unreadable, corrupt, flagged], default: unreadable } }]
+      parameters: [{ name: status, in: query, schema: { type: string, enum: [unreadable, corrupt, flagged, rejected], default: unreadable } }]
       responses:
         '200': { description: Sheets }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -1370,6 +1374,200 @@ paths:
         '200': { description: Number requeued }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  # ===================================================================== scenarios 3, 15, 17, 18 (additions)
+  /api/admin/centres/{centre}/cancel:
+    post:
+      servers: [{ url: 'http://localhost:3002' }]
+      tags: [exam]
+      summary: Take a centre out of service; only its candidates move (controller)
+      description: >-
+        Creates a new immutable capacity version in which the centre has no seats and a new allocation run that keeps every
+        other seat exactly as it was and places the centre's candidates (deterministic, checked by the independent
+        verification). The run becomes the one in force in the same transaction. Cards are reissued (old QR invalid at once)
+        and each mover gets one seat-change notification, announced by `allocation.seats` and `allocation.centre-cancelled`.
+        A centre can be cancelled once; a cancellation that cannot be placed changes nothing.
+      parameters: [{ name: centre, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, maxLength: 500 } } } } }
+      responses:
+        '201': { description: The new run, how many moved and the output hash }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/admin/cancellations:
+    get:
+      servers: [{ url: 'http://localhost:3002' }]
+      tags: [exam]
+      summary: Cancelled centres and how far the news has been announced (controller, helpdesk)
+      responses:
+        '200': { description: Cancellations }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/centre/attendance:
+    post:
+      servers: [{ url: 'http://localhost:3002' }]
+      tags: [exam]
+      summary: A centre reports attendance, possibly hours late, out of order and repeated (hub, controller)
+      description: >-
+        Every accepted mark is kept as it arrived. What is believed about a candidate is decided by when the mark was made
+        (`markedAt`, the centre's own clock), not by when it was delivered: the latest mark wins, and at the same instant
+        "present" beats "absent". The same mark twice is stored once. A mark for a candidate who is not seated at `centre` in the
+        allocation in force is refused and named in `rejected`. Candidates whose believed state changed are announced with
+        `attendance.recorded`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [centre, marks]
+              properties:
+                centre: { type: string }
+                marks:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  items:
+                    type: object
+                    required: [applicantId, status, markedAt]
+                    properties:
+                      applicantId: { type: string }
+                      status: { type: string, enum: [present, absent] }
+                      markedAt: { type: string, format: date-time }
+      responses:
+        '200':
+          description: What happened to the marks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received: { type: integer }
+                  accepted: { type: integer }
+                  stored: { type: integer }
+                  duplicates: { type: integer }
+                  changed: { type: integer, description: Candidates whose believed attendance changed and were announced }
+                  rejected: { type: array, items: { type: object, properties: { applicantId: { type: string }, reason: { type: string } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/attendance/summary:
+    get:
+      servers: [{ url: 'http://localhost:3002' }]
+      tags: [exam]
+      summary: How many candidates are believed present and absent, and marks stored (controller, helpdesk)
+      responses:
+        '200': { description: Counts }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/attendance/{applicantId}:
+    get:
+      servers: [{ url: 'http://localhost:3002' }]
+      tags: [exam]
+      summary: One candidate's believed attendance and every mark behind it (controller, helpdesk)
+      parameters: [{ name: applicantId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Current state and marks }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/review/sheets/{sheetId}/reject:
+    post:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: A person decides a held sheet is not to be scored (expert)
+      description: >-
+        For an unreadable, corrupt or flagged sheet (for example a sheet for a candidate marked absent). The sheet stays on
+        record as `rejected`; it is not scored, is left out of the statistics and no longer blocks normalisation.
+      parameters: [{ name: sheetId, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, maxLength: 500 } } } } }
+      responses:
+        '200': { description: Rejected }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/admin/revisions/{revision}/reannounce:
+    post:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Announce a published revision to the read models again, from stored history (board, controller)
+      description: >-
+        How a lost or deleted merit list is rebuilt. Nothing stored is changed; consumers keep what they already hold and
+        notifications are not sent again. Written to the audit log. A revision still being announced for the first time is refused.
+      parameters: [{ name: revision, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: How many results were announced }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/admin/eligibility/reannounce:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      tags: [registration]
+      summary: Announce these applicants again in the current event shape (controller)
+      description: Used after an upgrade, so that services that could not use an older shape's missing fields learn them. Safe to repeat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applicantIds]
+              properties: { applicantIds: { type: array, minItems: 1, maxItems: 100000, items: { type: string } } }
+      responses:
+        '200': { description: Number announced }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  # ----- test controls: exist only with TEST_CONTROLS=1 (controller) -----
+  /api/admin/test/producer-version:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      tags: [registration]
+      summary: Make Registration announce eligible applicants in the shape of version 1 or 2 (scenario 17; only with TEST_CONTROLS=1)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [version], properties: { version: { type: integer, enum: [1, 2] } } } } }
+      responses:
+        '200': { description: Set }
+        '404': { description: Test controls are off }
+  /api/admin/test/publish-raw:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      tags: [registration]
+      summary: Put an arbitrary message on the broker through the outbox (scenario 17; only with TEST_CONTROLS=1)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [type, version, payload], properties: { type: { type: string }, version: { type: integer }, payload: {} } } } }
+      responses:
+        '201': { description: Queued }
+        '404': { description: Test controls are off }
+  /api/admin/test/normalisation-fault:
+    post:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Make one shift's statistics wrong at the next normalisation, or clear it (scenario 14; only with TEST_CONTROLS=1)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [shift], properties: { shift: { type: [integer, 'null'], minimum: 1, maximum: 3 } } } } }
+      responses:
+        '200': { description: Set }
+        '404': { description: Test controls are off }
+  /api/admin/publication/wipe:
+    post:
+      servers: [{ url: 'http://localhost:3005' }]
+      tags: [public]
+      summary: Delete the Public read model's results and revisions (scenario 18; only with TEST_CONTROLS=1)
+      description: The read model is then rebuilt from `POST /api/admin/revisions/{revision}/reannounce` on the Evaluation service.
+      responses:
+        '200': { description: Wiped }
+        '404': { description: Test controls are off }
   # ===================================================================== fault injection (evaluation, cards, notifications)
   /api/admin/chaos:
     post:
