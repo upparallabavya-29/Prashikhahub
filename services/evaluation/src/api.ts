@@ -147,9 +147,10 @@ export function evaluationApp(db: Db, log: Logger, deps: EvaluationDeps) {
         const [sheetRows, batchRows, counts] = await Promise.all([
           queryRows<{ status: string; n: number }>(db, sql`select status, count(*)::int as n from sheets group by status`),
           queryRows<{ status: string; n: number }>(db, sql`select status, count(*)::int as n from scan_batches group by status`),
-          queryRows<{ subjects: number; seated: number; scores: number; releases: number; revisions: number }>(
+          queryRows<{ subjects: number; seated: number; profiled: number; scores: number; releases: number; revisions: number }>(
             db,
             sql`select (select count(*)::int from subjects) as subjects, (select count(*)::int from subjects where shift is not null) as seated,
+                       (select count(*)::int from subjects where full_name is not null and date_of_birth is not null) as profiled,
                        (select count(*)::int from scores) as scores, (select count(*)::int from key_releases) as releases,
                        (select count(*)::int from result_revisions) as revisions`,
           ),

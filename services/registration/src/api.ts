@@ -1,9 +1,10 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireRole, roles, signToken, type Principal } from '../../../packages/shared/src/auth';
 import { env, envInt } from '../../../packages/shared/src/config';
 import { rateLimit } from '../../../packages/shared/src/ratelimit';
+import { enqueue } from '../../../packages/shared/src/outbox';
 import { and, eq } from 'drizzle-orm';
 import { applicants } from './schema';
 import type { Db } from '../../../packages/shared/src/db';
@@ -12,7 +13,7 @@ import type { Logger } from '../../../packages/shared/src/logger';
 import { verifySignature } from '../../../packages/shared/src/signature';
 import express from 'express';
 import type { ObjectStore } from '../../../packages/shared/src/objectstore';
-import { announceEligible, applicantSummary, grantWaiver, seedApplicants, updatePhoto } from './applicants';
+import { announceEligible, applicantSummary, grantWaiver, reannounceEligible, seedApplicants, setProducerVersion, updatePhoto } from './applicants';
 import { gatewayReply } from './gateway-client';
 import { adjudicate, applyObjectionNotice, fileObjection, myObjections, objectionSummary, processRefunds, reconcileObjections } from './objections';
 import {
@@ -158,6 +159,18 @@ export function registrationApp(db: Db, log: Logger, deps: RegistrationDeps) {
         res.json({ ...(await reconcilePending(db, deps, olderThanMs)), objections: await reconcileObjections(db, deps, olderThanMs) });
       });
       if (deps.testControls) {
+        // Scenario 17: make this process announce like the previous release, or put an arbitrary message on the broker.
+        app.post('/api/admin/test/producer-version', requireRole('controller'), async (req, res) => {
+          const { version } = z.object({ version: z.union([z.literal(1), z.literal(2)]) }).parse(req.body);
+          setProducerVersion(version);
+          res.json({ version });
+        });
+        app.post('/api/admin/test/publish-raw', requireRole('controller'), async (req, res) => {
+          const body = z.object({ type: z.string().min(1), version: z.number().int().positive(), payload: z.unknown() }).parse(req.body);
+          const envelope = { id: randomUUID(), type: body.type, version: body.version, occurredAt: new Date().toISOString(), producer: 'registration', traceId: 'scenario-17', payload: body.payload };
+          await enqueue(db, envelope);
+          res.status(201).json({ id: envelope.id });
+        });
         app.post('/api/admin/clock/advance', requireRole('controller'), async (req, res) => {
           await deps.clock.advance(advanceBody.parse(req.body).ms);
           res.json({ now: await deps.clock.now() });
@@ -169,6 +182,11 @@ export function registrationApp(db: Db, log: Logger, deps: RegistrationDeps) {
         const { reason } = z.object({ reason: z.string().min(1).max(500) }).parse(req.body);
         const result = await grantWaiver(db, z.string().parse(req.params.applicantId), (res.locals.principal as Principal).subject, reason);
         res.status(result.changed ? 201 : 200).json(result);
+      });
+      // After an upgrade: announce these applicants again in the current shape so every service learns the full profile.
+      app.post('/api/admin/eligibility/reannounce', requireRole('controller'), async (req, res) => {
+        const { applicantIds } = z.object({ applicantIds: z.array(z.string().min(1)).min(1).max(100_000) }).parse(req.body);
+        res.json({ announced: await reannounceEligible(db, applicantIds) });
       });
       app.post('/api/admin/applicants/seed', requireRole('controller'), async (req, res) => {
         const body = seedBody.parse(req.body);

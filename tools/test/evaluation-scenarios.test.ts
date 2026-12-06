@@ -3,6 +3,7 @@ import { scenario11 } from '../lib/scenario11';
 import { scenario12 } from '../lib/scenario12';
 import { scenario15 } from '../lib/scenario15';
 import { scenario16 } from '../lib/scenario16';
+import { scenario17 } from '../lib/scenario17';
 import { scenario18 } from '../lib/scenario18';
 import { scenario8 } from '../lib/scenario8';
 import { startPlatform } from './harness';
@@ -78,4 +79,13 @@ describe('scenario 15: attendance arrives hours late and out of order; a sheet f
     expect(report.checks.filter((c) => !c.passed)).toEqual([]);
     expect(report.checks.length).toBeGreaterThanOrEqual(15);
   }, 180_000);
+});
+
+describe('scenario 17: an event type changes shape and old and new producers run side by side (in-process stores)', () => {
+  const platform = withPlatform();
+  it('takes both shapes, sets aside what no consumer understands and blocks nothing behind it', async () => {
+    const report = await scenario17(platform().config, { seed: 17, scale: 80, deadLetters: async () => platform().broker.dead.length });
+    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(report.checks.length).toBeGreaterThanOrEqual(9);
+  }, 240_000);
 });

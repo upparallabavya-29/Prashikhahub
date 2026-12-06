@@ -79,6 +79,9 @@ x-tool-env: &tool-env
   OPERATOR_TOKEN: ${OPERATOR_TOKEN:-local-demo-operator}
   DEMO_PASSWORD: ${DEMO_PASSWORD:-local-demo-password}
   QR_SECRET: ${QR_SECRET:-local-demo-qr-secret}
+  # Scenario 17 counts the messages that ended in a dead-letter queue.
+  RABBIT_MGMT_URL: http://rabbitmq:15672
+  RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-local-demo-rabbit}
 
 x-healthy-api: &healthy-api
   interval: 3s

@@ -22,6 +22,51 @@ export const toEligible = (r: typeof applicants.$inferSelect) => ({
   photoVersion: r.photoVersion,
 });
 
+/**
+ * The shape this process announces. A deployment is rolled out one process at a time, so for a while old and new
+ * producers announce side by side; version 1 is what the old one sent (no profile). Only a scenario changes it, and
+ * only through the test controls.
+ */
+let producerVersion: 1 | 2 = 2;
+export const setProducerVersion = (version: 1 | 2) => void (producerVersion = version);
+export const getProducerVersion = () => producerVersion;
+
+/** The `applicants.eligible` event for these applicants, in the shape this process currently announces. */
+export function eligibleEvent(rows: (typeof applicants.$inferSelect)[]) {
+  if (producerVersion === 1) {
+    const old = rows.map((r) => ({
+      applicantId: r.applicantId,
+      appliedAt: r.appliedAt,
+      preferences: [r.preference1, r.preference2, r.preference3] as [string, string, string],
+      needsGroundFloor: r.needsGroundFloor,
+      needsScribe: r.needsScribe,
+    }));
+    return createEvent(SERVICE, 'applicants.eligible', { applicants: old }, undefined, 1);
+  }
+  return createEvent(SERVICE, 'applicants.eligible', { applicants: rows.map(toEligible) });
+}
+
+/**
+ * Announces these applicants' profiles again, in the current shape. Used after an upgrade, so that services that
+ * could not use the old shape's missing fields learn them. Safe to repeat: consumers keep the same data.
+ */
+export async function reannounceEligible(db: Db, ids: string[]) {
+  let sent = 0;
+  for (const part of chunk(ids, 1000)) {
+    await db.transaction(async (tx) => {
+      const rows = await tx
+        .select()
+        .from(applicants)
+        .where(and(inArray(applicants.applicantId, part), ne(applicants.feeStatus, 'unpaid')))
+        .orderBy(asc(applicants.applicantId));
+      if (rows.length === 0) return;
+      await enqueue(tx as unknown as Db, eligibleEvent(rows));
+      sent += rows.length;
+    });
+  }
+  return sent;
+}
+
 /** Inserts synthetic fee-paid or waived applicants. Safe to repeat. */
 export async function seedApplicants(db: Db, seed: number, from: number, count: number, districts = 30) {
   let inserted = 0;
@@ -65,10 +110,7 @@ export async function announceEligible(db: Db, batchSize = 1000, maxBatches = In
         .limit(batchSize)
         .for('update', { skipLocked: true });
       if (rows.length === 0) return 0;
-      await enqueue(
-        tx as unknown as Db,
-        createEvent(SERVICE, 'applicants.eligible', { applicants: rows.map(toEligible) }),
-      );
+      await enqueue(tx as unknown as Db, eligibleEvent(rows));
       await tx
         .update(applicants)
         .set({ eligibilityAnnounced: true })
@@ -139,7 +181,7 @@ export async function grantWaiver(db: Db, applicantId: string, actor: string, re
       .set({ feeStatus: 'waived', eligibilityAnnounced: true })
       .where(eq(applicants.applicantId, applicantId))
       .returning();
-    await enqueue(tx as unknown as Db, createEvent(SERVICE, 'applicants.eligible', { applicants: [toEligible(updated!)] }));
+    await enqueue(tx as unknown as Db, eligibleEvent([updated!]));
     return { applicantId, feeStatus: 'waived' as const, changed: true };
   });
 }

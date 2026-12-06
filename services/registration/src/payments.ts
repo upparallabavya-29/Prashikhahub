@@ -2,15 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, eq, lt, sql } from 'drizzle-orm';
 import type { Clock } from '../../../packages/shared/src/clock';
 import { queryRows, type Db } from '../../../packages/shared/src/db';
-import { createEvent } from '../../../packages/shared/src/events';
 import { HttpError } from '../../../packages/shared/src/http';
 import { enqueue } from '../../../packages/shared/src/outbox';
-import { toEligible } from './applicants';
+import { eligibleEvent } from './applicants';
 import type { Gateway, GatewayReply } from './gateway-client';
 import { applicants, feePayments, paymentNotices } from './schema';
 
 export const EXAM_FEE_PAISE = 50_000;
-const SERVICE = 'registration';
 
 export interface PaymentDeps {
   gateway: Gateway;
@@ -83,10 +81,7 @@ export async function applyNotice(db: Db, clock: Clock, notice: GatewayReply, so
           .where(and(eq(applicants.applicantId, payment.applicantId), eq(applicants.feeStatus, 'unpaid')))
           .returning();
         if (applicant) {
-          await enqueue(
-            tx as unknown as Db,
-            createEvent(SERVICE, 'applicants.eligible', { applicants: [toEligible(applicant)] }),
-          );
+          await enqueue(tx as unknown as Db, eligibleEvent([applicant]));
         }
       }
     } else if (notice.status === 'failed') {
