@@ -150,4 +150,4 @@ database. To make a new one: edit the service's `src/schema.ts`, then
 - [Operations](docs/operations.md)
 - [Requirement-to-test matrix](docs/requirements-matrix.md)
 
-Live URL: **not deployed** (needs a hosting decision and budget approval). Video: not recorded.
+Live URL: not provided (a hosted deployment was not required). Video: link to be added.
