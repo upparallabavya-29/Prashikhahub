@@ -118,3 +118,27 @@ export const centreCancellations = pgTable('centre_cancellations', {
   done: boolean('done').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Every attendance mark a centre has ever reported, kept as it arrived. A mark is identified by who, when the invigilator
+ * made it and what it said, so a mark delivered twice (a centre retrying after being offline) is stored once.
+ */
+export const attendanceMarks = pgTable(
+  'attendance_marks',
+  {
+    applicantId: text('applicant_id').notNull(),
+    centre: text('centre').notNull(),
+    status: text('status', { enum: ['present', 'absent'] }).notNull(),
+    /** When the invigilator made the mark, by the centre's own clock. Arrival order means nothing. */
+    markedAt: timestamp('marked_at', { withTimezone: true }).notNull(),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.applicantId, t.markedAt, t.status] })],
+);
+
+/** What is currently believed about each candidate: the mark made last (and, at the same instant, "present" over "absent"). */
+export const attendanceState = pgTable('attendance_state', {
+  applicantId: text('applicant_id').primaryKey(),
+  status: text('status', { enum: ['present', 'absent'] }).notNull(),
+  markedAt: timestamp('marked_at', { withTimezone: true }).notNull(),
+});

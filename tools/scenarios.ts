@@ -14,6 +14,7 @@ import { scenario10 } from './lib/scenario10';
 import { scenario11 } from './lib/scenario11';
 import { scenario12 } from './lib/scenario12';
 import { scenario13 } from './lib/scenario13';
+import { scenario15 } from './lib/scenario15';
 import { scenario16 } from './lib/scenario16';
 import { scenario18 } from './lib/scenario18';
 import { scenario5 } from './lib/scenario5';
@@ -36,7 +37,7 @@ const scale = values.scale === 'full' ? FULL_SCALE : Number(values.scale);
 if (!Number.isInteger(seed) || !Number.isInteger(scale) || scale < 1) throw new Error('Invalid --seed or --scale');
 
 type Scenario = (config: PlatformConfig, options: { seed: number; scale: number; awaitOperator?: boolean }) => Promise<{ ok: boolean }>;
-const scenarios: Record<string, Scenario> = { '1': scenario1, '2': scenario2, '3': scenario3, '4': scenario4, '5': scenario5, '6': scenario6, '7': scenario7, '8': scenario8, '9': scenario9, '10': scenario10, '11': scenario11, '12': scenario12, '13': scenario13, '16': scenario16, '18': scenario18 };
+const scenarios: Record<string, Scenario> = { '1': scenario1, '2': scenario2, '3': scenario3, '4': scenario4, '5': scenario5, '6': scenario6, '7': scenario7, '8': scenario8, '9': scenario9, '10': scenario10, '11': scenario11, '12': scenario12, '13': scenario13, '15': scenario15, '16': scenario16, '18': scenario18 };
 const run = scenarios[positionals[0] ?? ''];
 if (!run) {
   console.error(`Usage: scenarios <number> [--seed N] [--scale N|full]. Implemented: ${Object.keys(scenarios).join(', ')}`);

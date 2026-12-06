@@ -44,7 +44,7 @@ export const queues = {
     retryDelaysMs: [500, 2_000, 10_000],
   },
   'evaluation.subjects': {
-    types: ['applicants.eligible', 'allocation.seats'],
+    types: ['applicants.eligible', 'allocation.seats', 'attendance.recorded'],
     prefetch: 4,
     retryDelaysMs: [1_000, 5_000, 30_000, 120_000],
   },

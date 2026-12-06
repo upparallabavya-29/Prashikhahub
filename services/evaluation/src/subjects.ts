@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import type { Db } from '../../../packages/shared/src/db';
 import { parsePayload, type Envelope } from '../../../packages/shared/src/events';
 import { consumeOnce } from '../../../packages/shared/src/outbox';
+import { applyAttendance } from './attendance';
 import { subjects } from './schema';
 
 const CONSUMER = 'evaluation.subjects';
@@ -36,6 +37,8 @@ export async function applySubjects(db: Db, envelope: Envelope) {
           set: { shift: sql`excluded.shift`, centre: sql`excluded.centre`, seatRunSeq: sql`excluded.seat_run_seq` },
           setWhere: sql`${subjects.seatRunSeq} is null or ${subjects.seatRunSeq} <= excluded.seat_run_seq`,
         });
+    } else if (envelope.type === 'attendance.recorded') {
+      await applyAttendance(tx, parsePayload('attendance.recorded', envelope).records);
     }
   });
 }

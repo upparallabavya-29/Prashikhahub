@@ -26,6 +26,13 @@ export const subjects = pgTable('subjects', {
   seatRunSeq: integer('seat_run_seq'),
 });
 
+/** What the Exam service has told this service about each candidate's attendance. Only the newest mark is kept. */
+export const attendance = pgTable('attendance', {
+  applicantId: text('applicant_id').primaryKey(),
+  status: text('status', { enum: ['present', 'absent'] }).notNull(),
+  markedAt: timestamp('marked_at', { withTimezone: true }).notNull(),
+});
+
 /** One question paper's answer key. Never edited: a revision is a new version. */
 export const answerKeys = pgTable(
   'answer_keys',
@@ -97,7 +104,7 @@ export const scanParts = pgTable(
   (t) => [primaryKey({ columns: [t.batchId, t.sheetId, t.part] })],
 );
 
-export const sheetStatuses = ['ingested', 'resolved', 'unreadable', 'corrupt', 'flagged'] as const;
+export const sheetStatuses = ['ingested', 'resolved', 'unreadable', 'corrupt', 'flagged', 'rejected'] as const;
 
 export const sheets = pgTable(
   'sheets',

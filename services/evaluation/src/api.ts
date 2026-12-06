@@ -8,7 +8,7 @@ import type { FlagStore } from '../../../packages/shared/src/flags';
 import { createApp, HttpError } from '../../../packages/shared/src/http';
 import type { Logger } from '../../../packages/shared/src/logger';
 import type { ObjectStore } from '../../../packages/shared/src/objectstore';
-import { batchStatus, completeBatch, openBatch, receivePart, resolveSheet, reviewQueue } from './ingest';
+import { batchStatus, completeBatch, openBatch, receivePart, rejectSheet, resolveSheet, reviewQueue } from './ingest';
 import { addKey, createRelease, getRelease } from './keys';
 import { normaliseRelease, reannounceRevision, releaseProgress, scheduleRevision, traceMarks } from './scoring-service';
 import { answerKeys, auditLog, keyReleases, releaseStats, resultRevisions, scores, sheets } from './schema';
@@ -130,11 +130,16 @@ export function evaluationApp(db: Db, log: Logger, deps: EvaluationDeps) {
 
       // ---- review queue ----
       app.get('/api/review/sheets', requireRole('expert', 'controller'), async (req, res) => {
-        const status = z.enum(['unreadable', 'corrupt', 'flagged']).default('unreadable').parse(req.query.status);
+        const status = z.enum(['unreadable', 'corrupt', 'flagged', 'rejected']).default('unreadable').parse(req.query.status);
         res.json({ sheets: await reviewQueue(db, status) });
       });
       app.post('/api/review/sheets/:sheetId/resolve', requireRole('expert'), async (req, res) => {
         res.json(await resolveSheet(db, who(res), z.string().parse(req.params.sheetId), resolveBody.parse(req.body).answers));
+      });
+
+      app.post('/api/review/sheets/:sheetId/reject', requireRole('expert'), async (req, res) => {
+        const body = z.object({ reason: z.string().min(1).max(500) }).parse(req.body);
+        res.json(await rejectSheet(db, who(res), z.string().parse(req.params.sheetId), body.reason));
       });
 
       // ---- monitoring ----

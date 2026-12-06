@@ -13,6 +13,7 @@ import {
   requestAllocation,
   verifyRun,
 } from './allocation-service';
+import { attendanceOf, attendanceSummary, recordAttendance } from './attendance-service';
 import { cancelCentre, emitCancellation, listCancellations } from './cancellation-service';
 import { generateCapacity, stateProfile } from './domain/capacity';
 
@@ -32,6 +33,14 @@ const allocationBody = z.object({
   shiftPolicy: z.enum(['balanced', 'in-order']).default('balanced'),
   /** Refuse to start until this service has received that many applicants. */
   expectedApplicants: z.number().int().nonnegative().optional(),
+});
+
+const attendanceBody = z.object({
+  centre: z.string().min(1).max(100),
+  marks: z
+    .array(z.object({ applicantId: z.string().min(1).max(100), status: z.enum(['present', 'absent']), markedAt: z.iso.datetime() }))
+    .min(1)
+    .max(5000),
 });
 
 export function examApp(db: Db, log: Logger) {
@@ -95,6 +104,17 @@ export function examApp(db: Db, log: Logger) {
       });
       app.get('/api/admin/cancellations', requireRole('controller', 'helpdesk'), async (_req, res) => {
         res.json({ cancellations: await listCancellations(db) });
+      });
+      // Attendance from a centre, delivered when the centre could reach us: hours late, out of order, repeated.
+      app.post('/api/centre/attendance', requireRole('hub', 'controller'), async (req, res) => {
+        const body = attendanceBody.parse(req.body);
+        res.json(await recordAttendance(db, body.centre, body.marks));
+      });
+      app.get('/api/admin/attendance/summary', requireRole('controller', 'helpdesk'), async (_req, res) => {
+        res.json(await attendanceSummary(db));
+      });
+      app.get('/api/admin/attendance/:applicantId', requireRole('controller', 'helpdesk'), async (req, res) => {
+        res.json(await attendanceOf(db, z.string().min(1).parse(req.params.applicantId)));
       });
       app.get('/api/admin/allocations/:id/verify', requireRole('controller'), async (req, res) => {
         const report = await verifyRun(db, z.uuid().parse(req.params.id));

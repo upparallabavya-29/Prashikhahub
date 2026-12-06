@@ -17,6 +17,7 @@ export interface Progress {
   missing: number;
   blocking: { unreadable: number; corrupt: number; flagged: number };
   normalised: boolean;
+  staleResults: number;
   complete: boolean;
 }
 

@@ -80,6 +80,8 @@ export interface Progress {
   /** Sheets a person must resolve before anything can be published. */
   blocking: { unreadable: number; corrupt: number; flagged: number };
   normalised: boolean;
+  /** Normalised results that rest on a sheet since held back (for example its candidate turned out to be absent): the release must be redone. */
+  staleResults: number;
   /** Every sheet is scored under this release and nothing is waiting for a person. */
   complete: boolean;
 }
@@ -99,6 +101,10 @@ export async function releaseProgress(db: Db, releaseId: number): Promise<Progre
         left join scores sc on sc.sheet_id = s.sheet_id and sc.answer_key_id = i.answer_key_id`,
   );
   const [stats] = await db.select().from(releaseStats).where(eq(releaseStats.releaseId, releaseId)).limit(1);
+  const [stale] = await queryRows<{ n: number }>(
+    db,
+    sql`select count(*)::int as n from release_results x join sheets s on s.sheet_id = x.sheet_id where x.release_id = ${releaseId} and s.status not in ('ingested','resolved')`,
+  );
   const r = row!;
   const missing = r.scoreable! - r.scored!;
   const blocking = { unreadable: r.unreadable!, corrupt: r.corrupt!, flagged: r.flagged! };
@@ -110,7 +116,8 @@ export async function releaseProgress(db: Db, releaseId: number): Promise<Progre
     missing,
     blocking,
     normalised: stats !== undefined,
-    complete: r.sheets! > 0 && missing === 0 && blocking.unreadable + blocking.corrupt + blocking.flagged === 0,
+    staleResults: stale?.n ?? 0,
+    complete: r.sheets! > 0 && missing === 0 && (stale?.n ?? 0) === 0 && blocking.unreadable + blocking.corrupt + blocking.flagged === 0,
   };
 }
 
@@ -135,6 +142,7 @@ export async function normaliseRelease(db: Db, actor: string, releaseId: number)
       sql`select sc.shift, count(*)::int as n, sum(sc.quarters)::text as sum_q, sum(sc.quarters::bigint * sc.quarters)::text as sum_sq_q
           from scores sc
           join key_release_items i on i.release_id = ${releaseId} and i.shift = sc.shift and i.answer_key_id = sc.answer_key_id
+          join sheets sh on sh.sheet_id = sc.sheet_id and sh.status in ('ingested', 'resolved')
           group by sc.shift`,
     );
     const overall: Group = emptyGroup();
@@ -161,6 +169,7 @@ export async function normaliseRelease(db: Db, actor: string, releaseId: number)
         sql`select sc.sheet_id, sc.applicant_id, sc.shift, sc.answer_key_id, sc.quarters, sc.correct, sc.wrong, sc.blank
             from scores sc
             join key_release_items i on i.release_id = ${releaseId} and i.shift = sc.shift and i.answer_key_id = sc.answer_key_id
+            join sheets sh on sh.sheet_id = sc.sheet_id and sh.status in ('ingested', 'resolved')
             where sc.sheet_id > ${cursor}
             order by sc.sheet_id
             limit 2000`,

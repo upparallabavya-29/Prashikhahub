@@ -114,6 +114,18 @@ export const eventSchemas = {
         .max(1000),
     }),
   },
+  /**
+   * What the Exam service now believes about candidates' attendance, as the mark that won (the one made last), never
+   * in the order the centre happened to deliver them. Consumers keep the newest `markedAt` they have seen.
+   */
+  'attendance.recorded': {
+    1: z.object({
+      records: z
+        .array(z.object({ applicantId: z.string().min(1), status: z.enum(['present', 'absent']), markedAt: z.iso.datetime() }))
+        .min(1)
+        .max(1000),
+    }),
+  },
   'cards.render-bulk': {
     1: z.object({ fromOrdinal: z.number().int().nonnegative(), toOrdinal: z.number().int().positive() }),
   },

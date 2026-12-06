@@ -6,6 +6,7 @@ import { HttpError } from '../../../packages/shared/src/http';
 import type { ObjectStore } from '../../../packages/shared/src/objectstore';
 import { enqueue } from '../../../packages/shared/src/outbox';
 import { pngProblem } from '../../../packages/shared/src/png';
+import { ABSENT_NOTE, absentAmong, lockCandidate } from './attendance';
 import { validateSheet } from './domain/scoring';
 import { audit, latestReleaseId, SERVICE } from './keys';
 import { scanBatches, scanOutcomes, scanParts, sheets, subjects, type ManifestSheet } from './schema';
@@ -176,10 +177,16 @@ export async function ingestBatch(db: Db, store: ObjectStore, batchId: string, h
       const rows = await db.select({ applicantId: subjects.applicantId, shift: subjects.shift }).from(subjects).where(inArray(subjects.applicantId, ids));
       for (const r of rows) known.set(r.applicantId, { shift: r.shift });
     }
-    const decisions = await Promise.all(group.map((m) => decide(store, m, known)));
+    const decided = await Promise.all(group.map((m) => decide(store, m, known)));
     await db.transaction(async (tx) => {
       const t = tx as unknown as Db;
       const touched: number[] = [];
+      // Attendance is read after taking the candidates' locks, so a mark that is being applied right now is either
+      // seen here or applies to the sheet written below: a sheet for an absent candidate cannot slip through between.
+      const candidates = [...new Set(decided.map((d) => d.applicantId))].sort();
+      for (const id of candidates) await lockCandidate(t, id);
+      const absent = await absentAmong(t, candidates);
+      const decisions = decided.map((d): Decision => (d.status === 'ingested' && absent.has(d.applicantId) ? { ...d, status: 'flagged', note: ABSENT_NOTE } : d));
       for (const d of decisions) {
         const [existing] = await t.select().from(sheets).where(eq(sheets.sheetId, d.sheetId));
         let outcome: 'new' | 'duplicate' | 'replaced' | 'conflict' | 'corrupt' | 'unreadable' | 'flagged';
@@ -299,6 +306,7 @@ export async function resolveSheet(db: Db, actor: string, sheetId: string, answe
     const [sheet] = await t.select().from(sheets).where(eq(sheets.sheetId, sheetId)).for('update');
     if (!sheet) throw new HttpError(404, 'No such sheet');
     if (!['unreadable', 'flagged'].includes(sheet.status)) throw new HttpError(409, `A sheet that is ${sheet.status} cannot be resolved by keying`);
+    if (sheet.note === ABSENT_NOTE) throw new HttpError(409, 'This candidate is marked absent; the attendance must be corrected first, or the sheet rejected');
     await t.update(sheets).set({ answers, status: 'resolved', resolvedBy: actor }).where(eq(sheets.sheetId, sheetId));
     await audit(t, 'info', actor, 'sheet.resolved', { sheetId, applicantId: sheet.applicantId });
     const release = await latestReleaseId(t);
@@ -306,5 +314,18 @@ export async function resolveSheet(db: Db, actor: string, sheetId: string, answe
       await enqueue(t, createEvent(SERVICE, 'scoring.requested', { releaseId: release, fromOrdinal: sheet.ordinal, toOrdinal: sheet.ordinal + 1 }));
     }
     return { sheetId, status: 'resolved' };
+  });
+}
+
+/** A person decides a sheet is not to be scored at all (for example, a sheet for a candidate who was absent). It stays on record. */
+export async function rejectSheet(db: Db, actor: string, sheetId: string, reason: string) {
+  return db.transaction(async (tx) => {
+    const t = tx as unknown as Db;
+    const [sheet] = await t.select().from(sheets).where(eq(sheets.sheetId, sheetId)).for('update');
+    if (!sheet) throw new HttpError(404, 'No such sheet');
+    if (!['unreadable', 'corrupt', 'flagged'].includes(sheet.status)) throw new HttpError(409, `A sheet that is ${sheet.status} cannot be rejected`);
+    await t.update(sheets).set({ status: 'rejected', note: reason, resolvedBy: actor }).where(eq(sheets.sheetId, sheetId));
+    await audit(t, 'info', actor, 'sheet.rejected', { sheetId, applicantId: sheet.applicantId, was: sheet.status, reason });
+    return { sheetId, status: 'rejected' };
   });
 }
