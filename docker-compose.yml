@@ -1,0 +1,463 @@
+# Local stack:  docker compose up --build -d     (then open http://localhost:8080)
+# The default passwords below are for local demo use only and are not secrets.
+# A public deployment must override every one of them (see .env.example) and set TEST_CONTROLS=0.
+#
+# Not yet run on a container runtime by the author (none was available): see docs/operations.md, "What has and has not been verified".
+name: parikshahub
+
+x-app: &app
+  image: parikshahub-app
+  build:
+    context: .
+    target: app
+  restart: unless-stopped
+  init: true
+
+x-env: &env
+  AUTH_SECRET: ${AUTH_SECRET:-local-demo-only-signing-secret-not-for-production}
+  DEMO_PASSWORD: ${DEMO_PASSWORD:-local-demo-password}
+  RABBITMQ_URL: amqp://parikshahub:${RABBITMQ_PASSWORD:-local-demo-rabbit}@rabbitmq:5672
+  REDIS_URL: redis://redis:6379
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  # Lets the controller move the platform clock and arm fault injection. Off in any public deployment.
+  TEST_CONTROLS: ${TEST_CONTROLS:-1}
+  # The web container's nginx sits in front of every API; trust its X-Forwarded-For (one hop) so rate limits see real clients.
+  TRUST_PROXY: ${TRUST_PROXY:-1}
+
+x-s3: &s3
+  S3_ENDPOINT: http://objectstore:9000
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-local-demo-s3-key}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-local-demo-s3-secret}
+  S3_BUCKET: parikshahub
+
+x-registration-env: &registration-env
+  <<: [*env, *s3]
+  DATABASE_URL: postgres://registration:${SERVICE_DB_PASSWORD:-local-demo-db}@postgres:5432/registration_db
+  GATEWAY_URL: http://payment-gateway:4001
+  GATEWAY_SECRET: ${GATEWAY_SECRET:-local-demo-gateway-secret}
+  GATEWAY_TIMEOUT_MS: '3000'
+
+x-exam-env: &exam-env
+  <<: *env
+  DATABASE_URL: postgres://exam:${SERVICE_DB_PASSWORD:-local-demo-db}@postgres:5432/exam_db
+
+x-evaluation-env: &evaluation-env
+  <<: [*env, *s3]
+  DATABASE_URL: postgres://evaluation:${SERVICE_DB_PASSWORD:-local-demo-db}@postgres:5432/evaluation_db
+
+x-cards-env: &cards-env
+  <<: [*env, *s3]
+  DATABASE_URL: postgres://cards:${SERVICE_DB_PASSWORD:-local-demo-db}@postgres:5432/cards_db
+  QR_SECRET: ${QR_SECRET:-local-demo-qr-secret}
+
+x-public-env: &public-env
+  <<: *env
+  DATABASE_URL: postgres://public:${SERVICE_DB_PASSWORD:-local-demo-db}@postgres:5432/public_db
+  QR_SECRET: ${QR_SECRET:-local-demo-qr-secret}
+  PUBLIC_RATE_LIMIT_PER_MINUTE: ${PUBLIC_RATE_LIMIT_PER_MINUTE:-120}
+
+x-notifications-env: &notifications-env
+  <<: *env
+  DATABASE_URL: postgres://notifications:${SERVICE_DB_PASSWORD:-local-demo-db}@postgres:5432/notifications_db
+  VENDOR_SECRET: ${VENDOR_SECRET:-local-demo-vendor-secret}
+  DEPARTMENT_SECRET_MASTER: ${DEPARTMENT_SECRET_MASTER:-local-demo-department-master}
+  SMS_URL: http://sms-vendor:4003
+  WHATSAPP_URL: http://whatsapp-vendor:4004
+
+x-tool-env: &tool-env
+  REGISTRATION_URL: http://registration-api:3001
+  EXAM_URL: http://exam-api:3002
+  EVALUATION_URL: http://evaluation-api:3003
+  CARDS_URL: http://cards-api:3004
+  PUBLIC_URL: http://public-api:3005
+  NOTIFICATIONS_URL: http://notifications-api:3006
+  GATEWAY_URL: http://payment-gateway:4001
+  HUB_URL: http://scanning-hub:4002
+  SMS_URL: http://sms-vendor:4003
+  WHATSAPP_URL: http://whatsapp-vendor:4004
+  DEPARTMENTS_URL: http://department-sim:4005
+  OPERATOR_TOKEN: ${OPERATOR_TOKEN:-local-demo-operator}
+  DEMO_PASSWORD: ${DEMO_PASSWORD:-local-demo-password}
+  QR_SECRET: ${QR_SECRET:-local-demo-qr-secret}
+
+x-healthy-api: &healthy-api
+  interval: 3s
+  retries: 40
+
+services:
+  # ---------------------------------------------------------------- infrastructure
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-demo-postgres}
+      SERVICE_DB_PASSWORD: ${SERVICE_DB_PASSWORD:-local-demo-db}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    # Not published on the host, so it cannot clash with a local PostgreSQL.
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']
+      interval: 3s
+      retries: 40
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    restart: unless-stopped
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: parikshahub
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-local-demo-rabbit}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    ports:
+      - '127.0.0.1:15672:15672'
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'check_port_connectivity']
+      interval: 5s
+      retries: 40
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 3s
+      retries: 40
+
+  # S3-compatible object storage for photos, admit cards and scanned sheets: SeaweedFS (master, volume, filer and S3
+  # gateway in one process). MinIO's community image is no longer pullable anonymously (Docker Hub: gone; quay.io: 401).
+  # The S3 gateway reads its one admin identity from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY; our client creates the
+  # bucket on first start. The image pre-allocates 1 GB per volume by default; that is switched off so a small disk is safe.
+  # Written from SeaweedFS 4.00's source; not yet run on a container runtime (see docs/operations.md).
+  objectstore:
+    image: chrislusf/seaweedfs:4.00
+    restart: unless-stopped
+    command: ['server', '-s3', '-s3.port=9000', '-master.volumePreallocate=false']
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-local-demo-s3-key}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-local-demo-s3-secret}
+    volumes:
+      - objectstore-data:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:9000/healthz']
+      interval: 3s
+      retries: 40
+
+  # ---------------------------------------------------------------- simulators (control endpoints need the operator token)
+  payment-gateway:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'simulators/src/main.ts', 'payment-gateway']
+    environment:
+      GATEWAY_SECRET: ${GATEWAY_SECRET:-local-demo-gateway-secret}
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-local-demo-operator}
+      CALLBACK_URL: http://registration-api:3001/api/payments/callback
+    ports: ['127.0.0.1:4001:4001']
+    healthcheck:
+      <<: *healthy-api
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:4001/health/ready']
+
+  scanning-hub:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'simulators/src/main.ts', 'scanning-hub']
+    environment:
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-local-demo-operator}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-local-demo-password}
+      REGISTRATION_URL: http://registration-api:3001
+      EVALUATION_URL: http://evaluation-api:3003
+    ports: ['127.0.0.1:4002:4002']
+    healthcheck:
+      <<: *healthy-api
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:4002/health/ready']
+
+  sms-vendor:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'simulators/src/main.ts', 'sms']
+    environment:
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-local-demo-operator}
+      VENDOR_SECRET: ${VENDOR_SECRET:-local-demo-vendor-secret}
+      RECEIPT_URL: http://notifications-api:3006/api/webhooks/sms/receipt
+      PORT: '4003'
+    ports: ['127.0.0.1:4003:4003']
+    healthcheck:
+      <<: *healthy-api
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:4003/health/ready']
+
+  whatsapp-vendor:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'simulators/src/main.ts', 'whatsapp']
+    environment:
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-local-demo-operator}
+      VENDOR_SECRET: ${VENDOR_SECRET:-local-demo-vendor-secret}
+      RECEIPT_URL: http://notifications-api:3006/api/webhooks/whatsapp/receipt
+      PORT: '4004'
+    ports: ['127.0.0.1:4004:4004']
+    healthcheck:
+      <<: *healthy-api
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:4004/health/ready']
+
+  department-sim:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'simulators/src/main.ts', 'departments']
+    environment:
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-local-demo-operator}
+      DEPARTMENT_SECRET_MASTER: ${DEPARTMENT_SECRET_MASTER:-local-demo-department-master}
+      PORT: '4005'
+    ports: ['127.0.0.1:4005:4005']
+    healthcheck:
+      <<: *healthy-api
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:4005/health/ready']
+
+  # ---------------------------------------------------------------- migrations (one per service database)
+  registration-migrate:
+    <<: *app
+    restart: 'no'
+    command: ['node', '--import', 'tsx', 'services/registration/src/main.ts', 'migrate']
+    environment: *registration-env
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  exam-migrate:
+    <<: *app
+    restart: 'no'
+    command: ['node', '--import', 'tsx', 'services/exam/src/main.ts', 'migrate']
+    environment: *exam-env
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  evaluation-migrate:
+    <<: *app
+    restart: 'no'
+    command: ['node', '--import', 'tsx', 'services/evaluation/src/main.ts', 'migrate']
+    environment: *evaluation-env
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  cards-migrate:
+    <<: *app
+    restart: 'no'
+    command: ['node', '--import', 'tsx', 'services/cards/src/main.ts', 'migrate']
+    environment: *cards-env
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  public-migrate:
+    <<: *app
+    restart: 'no'
+    command: ['node', '--import', 'tsx', 'services/public/src/main.ts', 'migrate']
+    environment: *public-env
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  notifications-migrate:
+    <<: *app
+    restart: 'no'
+    command: ['node', '--import', 'tsx', 'services/notifications/src/main.ts', 'migrate']
+    environment: *notifications-env
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # ---------------------------------------------------------------- services (APIs)
+  registration-api:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'services/registration/src/main.ts', 'api']
+    environment: *registration-env
+    ports: ['127.0.0.1:3001:3001']
+    depends_on:
+      registration-migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      objectstore: { condition: service_healthy }
+      payment-gateway: { condition: service_healthy }
+    healthcheck:
+      <<: *healthy-api
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3001/health/ready']
+
+  exam-api:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'services/exam/src/main.ts', 'api']
+    environment: *exam-env
+    ports: ['127.0.0.1:3002:3002']
+    depends_on:
+      exam-migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+    healthcheck:
+      <<: *healthy-api
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3002/health/ready']
+
+  evaluation-api:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'services/evaluation/src/main.ts', 'api']
+    environment: *evaluation-env
+    ports: ['127.0.0.1:3003:3003']
+    depends_on:
+      evaluation-migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      objectstore: { condition: service_healthy }
+    healthcheck:
+      <<: *healthy-api
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3003/health/ready']
+
+  cards-api:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'services/cards/src/main.ts', 'api']
+    environment: *cards-env
+    ports: ['127.0.0.1:3004:3004']
+    depends_on:
+      cards-migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      objectstore: { condition: service_healthy }
+    healthcheck:
+      <<: *healthy-api
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3004/health/ready']
+
+  public-api:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'services/public/src/main.ts', 'api']
+    environment: *public-env
+    ports: ['127.0.0.1:3005:3005']
+    depends_on:
+      public-migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      <<: *healthy-api
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3005/health/ready']
+
+  notifications-api:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'services/notifications/src/main.ts', 'api']
+    environment: *notifications-env
+    ports: ['127.0.0.1:3006:3006']
+    depends_on:
+      notifications-migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      <<: *healthy-api
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3006/health/ready']
+
+  # ---------------------------------------------------------------- workers (scale with: docker compose up -d --scale <name>=N)
+  exam-allocation-worker:
+    <<: *app
+    command: ['node', '--max-old-space-size=4096', '--import', 'tsx', 'services/exam/src/main.ts', 'worker-allocation']
+    environment: *exam-env
+    depends_on:
+      exam-migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+
+  evaluation-ingest-worker:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'services/evaluation/src/main.ts', 'worker-ingest']
+    environment: *evaluation-env
+    depends_on:
+      evaluation-migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      objectstore: { condition: service_healthy }
+
+  evaluation-scoring-worker:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'services/evaluation/src/main.ts', 'worker-scoring']
+    environment: *evaluation-env
+    depends_on:
+      evaluation-migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      objectstore: { condition: service_healthy }
+
+  # Renders admit cards in two lanes: bulk and urgent (a replaced card never waits behind the bulk run).
+  cards-render-worker:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'services/cards/src/main.ts', 'worker-render']
+    environment: *cards-env
+    depends_on:
+      cards-migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      objectstore: { condition: service_healthy }
+
+  # Releases notifications at the announced minute and sends SMS, WhatsApp fallback and department notices.
+  notifications-worker:
+    <<: *app
+    command: ['node', '--import', 'tsx', 'services/notifications/src/main.ts', 'worker-notify']
+    environment: *notifications-env
+    depends_on:
+      notifications-migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  # ---------------------------------------------------------------- web interface
+  web:
+    image: parikshahub-web
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    ports: ['127.0.0.1:8080:80']
+    depends_on:
+      registration-api: { condition: service_healthy }
+      exam-api: { condition: service_healthy }
+      evaluation-api: { condition: service_healthy }
+      cards-api: { condition: service_healthy }
+      public-api: { condition: service_healthy }
+      notifications-api: { condition: service_healthy }
+
+  # ---------------------------------------------------------------- demo data and tools
+  demo-seed:
+    <<: *app
+    restart: on-failure
+    command: ['node', '--import', 'tsx', 'tools/seed.ts']
+    environment:
+      <<: *tool-env
+      # 0 starts an empty stack, as a full-scale scenario run requires.
+      DEMO_APPLICANTS: ${DEMO_APPLICANTS:-5000}
+    depends_on:
+      registration-api: { condition: service_healthy }
+      exam-api: { condition: service_healthy }
+      notifications-api: { condition: service_healthy }
+      exam-allocation-worker: { condition: service_started }
+
+  # docker compose run --rm scenarios 4 --seed 42
+  scenarios:
+    <<: *app
+    restart: 'no'
+    profiles: [tools]
+    entrypoint: ['node', '--import', 'tsx', 'tools/scenarios.ts']
+    environment: *tool-env
+    depends_on:
+      registration-api: { condition: service_healthy }
+      exam-api: { condition: service_healthy }
+      evaluation-api: { condition: service_healthy }
+      cards-api: { condition: service_healthy }
+      public-api: { condition: service_healthy }
+      notifications-api: { condition: service_healthy }
+
+  # docker compose run --rm load-test --users 200 --seconds 20
+  load-test:
+    <<: *app
+    restart: 'no'
+    profiles: [tools]
+    entrypoint: ['node', '--import', 'tsx', 'tools/loadtest.ts']
+    environment: *tool-env
+    depends_on:
+      public-api: { condition: service_healthy }
+
+  # docker compose run --rm tests
+  tests:
+    <<: *app
+    restart: 'no'
+    profiles: [tools]
+    command: ['npx', '--no-install', 'vitest', 'run']
+    environment:
+      NODE_ENV: test
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
+  redis-data:
+  objectstore-data:
