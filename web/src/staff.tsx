@@ -40,7 +40,7 @@ export function Demo() {
           { role: 'helpdesk', can: 'read-only lookups and monitoring' },
           { role: 'department', can: 'department integration endpoints' },
         ]} />
-        <p>Password: the value of <code>DEMO_PASSWORD</code>. In the local development setup it is <code>local-demo-password</code>. Change it for any shared deployment.</p>
+        <p>Password: the value of <code>DEMO_PASSWORD</code>. With Docker Compose it is <code>local-demo-password</code>; with the single-process demo (<code>npx tsx tools/dev-platform.ts</code>) it is <code>test-password</code>. Change it for any shared deployment.</p>
       </Card>
       <Card title="Candidates">
         <p>Apply on the <a href="#/apply">application page</a> to get a candidate ID, or sign in with an ID and date of birth created by the demo data loader (see the README).</p>
