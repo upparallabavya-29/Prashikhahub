@@ -15,6 +15,13 @@
       "when": 1796569797636,
       "tag": "0001_seat_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796572612710,
+      "tag": "0002_revision_changed",
+      "breakpoints": true
     }
   ]
 }

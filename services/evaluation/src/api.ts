@@ -42,6 +42,8 @@ const releaseBody = z.object({
   label: z.string().min(1).max(100),
   reason: z.string().min(1).max(500),
   keys: z.object({ 1: z.number().int(), 2: z.number().int(), 3: z.number().int() }),
+  /** Only given when the way marks are normalised was itself corrected; the same keys may then be released again. */
+  normalisationVersion: z.string().regex(/^norm-[A-Za-z0-9.]{1,20}$/).optional(),
 });
 const publishBody = z.object({ publishAt: z.iso.datetime(), reason: z.string().min(1).max(500) });
 const resolveBody = z.object({ answers: z.string() });
@@ -111,7 +113,9 @@ export function evaluationApp(db: Db, log: Logger, deps: EvaluationDeps) {
         res.json({ release, progress, stats });
       });
       app.post('/api/admin/releases/:id/normalise', requireRole('expert', 'controller'), async (req, res) => {
-        res.json(await normaliseRelease(db, who(res), idParam(req.params.id)));
+        // A scenario can make one shift's statistics wrong, to be found and corrected later.
+        const fault = deps.testControls ? Number((await deps.flags.get('fault:normalise-shift')) || 0) : 0;
+        res.json(await normaliseRelease(db, who(res), idParam(req.params.id), fault >= 1 && fault <= 3 ? fault : undefined));
       });
       app.post('/api/admin/releases/:id/publish', requireRole('board', 'controller'), async (req, res) => {
         const body = publishBody.parse(req.body);
@@ -203,6 +207,11 @@ export function evaluationApp(db: Db, log: Logger, deps: EvaluationDeps) {
       });
 
       if (deps.testControls) {
+        app.post('/api/admin/test/normalisation-fault', requireRole('controller'), async (req, res) => {
+          const { shift } = z.object({ shift: z.number().int().min(1).max(3).nullable() }).parse(req.body);
+          await deps.flags.set('fault:normalise-shift', shift === null ? '' : String(shift));
+          res.json({ shift });
+        });
         app.post('/api/admin/chaos', requireRole('controller'), async (req, res) => {
           const body = chaosBody.parse(req.body);
           await deps.flags.set(`crash:${body.name}`, String(body.after));

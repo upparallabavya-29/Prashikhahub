@@ -11,6 +11,8 @@ export const revisionsSeen = pgTable('revisions_seen', {
   /** How many candidates the revision has, and how many of them have arrived here so far. */
   total: integer('total').notNull(),
   received: integer('received').notNull().default(0),
+  /** How many of the revision's candidates have a changed result (those the announcement explains). */
+  changed: integer('changed').notNull().default(0),
   releasedAt: timestamp('released_at', { withTimezone: true }),
 });
 

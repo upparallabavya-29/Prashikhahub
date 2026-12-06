@@ -84,7 +84,10 @@ export async function applyRevisionEvent(db: Db, envelope: Envelope) {
       .returning({ id: notifications.id });
     await tx
       .update(revisionsSeen)
-      .set({ received: sql`${revisionsSeen.received} + ${inserted.length}` })
+      .set({
+        received: sql`${revisionsSeen.received} + ${inserted.length}`,
+        changed: sql`${revisionsSeen.changed} + ${inserted.length === 0 ? 0 : p.results.filter((r) => r.explanation !== undefined).length}`,
+      })
       .where(eq(revisionsSeen.revision, p.revision));
   });
 }
@@ -377,6 +380,9 @@ export async function dispatchDepartments(db: Db, deps: NotifyDeps): Promise<num
         publishAt: rev.publishAt.toISOString(),
         reason: rev.reason,
         candidates: rev.total,
+        /** A correction says how many candidates' results it changed, so a department can see how far it reaches. */
+        correction: rev.revision > 1,
+        candidatesChanged: rev.changed,
         meritList: `/api/department/merit?revision=${row.revision}`,
       });
       try {

@@ -124,8 +124,11 @@ export async function releaseProgress(db: Db, releaseId: number): Promise<Progre
 /**
  * Computes shift and overall statistics and every candidate's normalised marks and rank for
  * a release, in one transaction. Refuses unless every sheet is scored under this release.
+ *
+ * `faultyShift` exists only for a scenario: it makes that shift's statistics use half its sheets, the kind of mistake
+ * that is found after publication and corrected by a new release.
  */
-export async function normaliseRelease(db: Db, actor: string, releaseId: number) {
+export async function normaliseRelease(db: Db, actor: string, releaseId: number, faultyShift?: number) {
   const progress = await releaseProgress(db, releaseId);
   if (progress.normalised) return { ...progress, repeated: true };
   if (!progress.complete) {
@@ -143,6 +146,7 @@ export async function normaliseRelease(db: Db, actor: string, releaseId: number)
           from scores sc
           join key_release_items i on i.release_id = ${releaseId} and i.shift = sc.shift and i.answer_key_id = sc.answer_key_id
           join sheets sh on sh.sheet_id = sc.sheet_id and sh.status in ('ingested', 'resolved')
+          ${faultyShift === undefined ? sql`` : sql`where sc.shift <> ${faultyShift} or sh.ordinal % 2 = 0`}
           group by sc.shift`,
     );
     const overall: Group = emptyGroup();

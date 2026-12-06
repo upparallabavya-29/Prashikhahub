@@ -1,0 +1,1 @@
+ALTER TABLE "revisions_seen" ADD COLUMN "changed" integer DEFAULT 0 NOT NULL;

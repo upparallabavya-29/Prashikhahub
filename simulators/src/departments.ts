@@ -25,6 +25,8 @@ interface Seen {
   duplicates: number;
   badSignatures: number;
   unavailable: number;
+  /** What each distinct notice said, in the order it first arrived. */
+  notices: { noticeId: string; revision?: number; reason?: string; correction?: boolean; candidatesChanged?: number }[];
 }
 
 const modeBody = z.object({ mode: z.enum(['ok', 'down', 'slow', 'refuse']) });
@@ -34,7 +36,7 @@ export function createDepartments(options: DepartmentsOptions) {
   const seen = new Map<string, Seen>();
   const of = (id: string) => {
     let s = seen.get(id);
-    if (!s) seen.set(id, (s = { distinctNotices: new Set(), receivedTotal: 0, duplicates: 0, badSignatures: 0, unavailable: 0 }));
+    if (!s) seen.set(id, (s = { distinctNotices: new Set(), receivedTotal: 0, duplicates: 0, badSignatures: 0, unavailable: 0, notices: [] }));
     return s;
   };
 
@@ -63,6 +65,12 @@ export function createDepartments(options: DepartmentsOptions) {
       return void res.json({ status: 'already-received' });
     }
     s.distinctNotices.add(noticeId);
+    try {
+      const said = JSON.parse(body.toString('utf8')) as { revision?: number; reason?: string; correction?: boolean; candidatesChanged?: number };
+      s.notices.push({ noticeId, revision: said.revision, reason: said.reason, correction: said.correction, candidatesChanged: said.candidatesChanged });
+    } catch {
+      s.notices.push({ noticeId });
+    }
     res.json({ status: 'received' });
   });
 
@@ -88,6 +96,7 @@ export function createDepartments(options: DepartmentsOptions) {
         duplicates: s.duplicates,
         badSignatures: s.badSignatures,
         unavailable: s.unavailable,
+        notices: s.notices,
       })),
     });
   });

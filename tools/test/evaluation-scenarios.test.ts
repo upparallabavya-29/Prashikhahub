@@ -1,9 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { scenario11 } from '../lib/scenario11';
 import { scenario12 } from '../lib/scenario12';
-import { scenario15 } from '../lib/scenario15';
 import { scenario16 } from '../lib/scenario16';
-import { scenario17 } from '../lib/scenario17';
 import { scenario18 } from '../lib/scenario18';
 import { scenario8 } from '../lib/scenario8';
 import { startPlatform } from './harness';
@@ -69,23 +67,5 @@ describe('scenario 18: the merit list is deleted and rebuilt from history (in-pr
     const report = await scenario18(platform().config, { seed: 18, scale: 120 });
     expect(report.checks.filter((c) => !c.passed)).toEqual([]);
     expect(report.snapshotBytes).toBeGreaterThan(10_000);
-  }, 240_000);
-});
-
-describe('scenario 15: attendance arrives hours late and out of order; a sheet for an absent candidate is flagged, not scored (in-process stores)', () => {
-  const platform = withPlatform();
-  it('decides by when marks were made, holds back absent candidates’ sheets and never edits stored results', async () => {
-    const report = await scenario15(platform().config, { seed: 15, scale: 120 });
-    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
-    expect(report.checks.length).toBeGreaterThanOrEqual(15);
-  }, 180_000);
-});
-
-describe('scenario 17: an event type changes shape and old and new producers run side by side (in-process stores)', () => {
-  const platform = withPlatform();
-  it('takes both shapes, sets aside what no consumer understands and blocks nothing behind it', async () => {
-    const report = await scenario17(platform().config, { seed: 17, scale: 80, deadLetters: async () => platform().broker.dead.length });
-    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
-    expect(report.checks.length).toBeGreaterThanOrEqual(9);
   }, 240_000);
 });

@@ -58,7 +58,7 @@ export async function enqueueScoring(tx: Db, releaseId: number, fromOrdinal = 0,
 export async function createRelease(
   db: Db,
   actor: string,
-  input: { label: string; reason: string; keys: Record<1 | 2 | 3, number> },
+  input: { label: string; reason: string; keys: Record<1 | 2 | 3, number>; normalisationVersion?: string },
 ) {
   const ids = [input.keys[1], input.keys[2], input.keys[3]];
   const found = await db.select().from(answerKeys).where(inArray(answerKeys.id, ids));
@@ -71,10 +71,10 @@ export async function createRelease(
     const t = tx as unknown as Db;
     const [release] = await t
       .insert(keyReleases)
-      .values({ label: input.label, reason: input.reason, normalisationVersion: NORMALISATION_VERSION, createdBy: actor })
+      .values({ label: input.label, reason: input.reason, normalisationVersion: input.normalisationVersion ?? NORMALISATION_VERSION, createdBy: actor })
       .returning();
     await t.insert(keyReleaseItems).values([1, 2, 3].map((shift) => ({ releaseId: release!.id, shift, answerKeyId: input.keys[shift as 1 | 2 | 3] })));
-    await audit(t, 'info', actor, 'release.created', { releaseId: release!.id, keys: input.keys, reason: input.reason });
+    await audit(t, 'info', actor, 'release.created', { releaseId: release!.id, keys: input.keys, reason: input.reason, normalisationVersion: release!.normalisationVersion });
     await enqueueScoring(t, release!.id);
     return { releaseId: release!.id };
   });
