@@ -1,0 +1,87 @@
+{
+  "note": "Measured output of: npx tsx tools/bench-lookups.ts --scale 480 --seconds 10 --users 1,8,32,128,256. In-process stack (PGlite, in-memory cache and broker); one Node process hosts all services; load generator is a separate process. Not the Compose stack. See docs/operations.md.",
+  "measuredOn": "2026-12-06",
+  "machine": "AMD Ryzen 5 PRO 3500U, 4 cores / 8 threads, 6 GB RAM (about 0.6 GB free), Windows 11, Node v24.11.0",
+  "serverCpuCoresNote": "CPU of the server process divided by wall time of the whole load-generator run, which includes the generator fetching its sample of candidates before the timed part; the idle baseline was not measured separately.",
+  "target": "results",
+  "scale": 480,
+  "secondsPerStep": 10,
+  "node": "v24.11.0",
+  "steps": [
+    {
+      "users": 1,
+      "requests": 1720,
+      "perSecond": 172,
+      "p50": 3,
+      "p95": 17,
+      "p99": 29,
+      "max": 96,
+      "statuses": {
+        "200": 1720
+      },
+      "errors": 0,
+      "serverCpuCores": 0.98,
+      "serverRssMb": 220
+    },
+    {
+      "users": 8,
+      "requests": 3104,
+      "perSecond": 309,
+      "p50": 23,
+      "p95": 50,
+      "p99": 73,
+      "max": 99,
+      "statuses": {
+        "200": 3104
+      },
+      "errors": 0,
+      "serverCpuCores": 0.97,
+      "serverRssMb": 279
+    },
+    {
+      "users": 32,
+      "requests": 3749,
+      "perSecond": 372,
+      "p50": 78,
+      "p95": 132,
+      "p99": 168,
+      "max": 214,
+      "statuses": {
+        "200": 3749
+      },
+      "errors": 0,
+      "serverCpuCores": 0.95,
+      "serverRssMb": 259
+    },
+    {
+      "users": 128,
+      "requests": 3605,
+      "perSecond": 347,
+      "p50": 330,
+      "p95": 630,
+      "p99": 702,
+      "max": 721,
+      "statuses": {
+        "200": 3605
+      },
+      "errors": 0,
+      "serverCpuCores": 1,
+      "serverRssMb": 349
+    },
+    {
+      "users": 256,
+      "requests": 3994,
+      "perSecond": 380,
+      "p50": 651,
+      "p95": 833,
+      "p99": 863,
+      "max": 895,
+      "statuses": {
+        "200": 3994
+      },
+      "errors": 0,
+      "serverCpuCores": 0.96,
+      "serverRssMb": 388
+    }
+  ]
+}

@@ -1,0 +1,1618 @@
+openapi: 3.1.0
+info:
+  title: ParikshaHub HTTP interfaces
+  version: 0.2.0
+  description: |-
+    Each service has its own base URL (local ports in brackets). Behind the web container they are
+    reached as `/svc/<name>/...`.
+
+    | Service | Port | Tag |
+    |---|---|---|
+    | Registration (applications, fee, objections, photos, staff login) | 3001 | `registration` |
+    | Exam (capacity, allocation, seats) | 3002 | `exam` |
+    | Evaluation (scanning hubs, answer keys, scoring, merit, revisions) | 3003 | `evaluation` |
+    | Cards (admit cards) | 3004 | `cards` |
+    | Public (QR check, result lookup, department merit list, read models) | 3005 | `public` |
+    | Notifications (SMS/WhatsApp, department notices) | 3006 | `notifications` |
+    | Simulators: payment gateway 4001, scanning hub 4002, SMS 4003, WhatsApp 4004, departments 4005 | | `simulators` |
+
+    Every service answers `GET /health/live` and `GET /health/ready` (ready is 503 when its database is down).
+    Simulators answer `GET /health/ready`.
+
+    **Who may call what.** Each operation says which caller it is for: *public* (no sign-in), *candidate*
+    (token from `/api/applications` or `/api/auth/candidate`; only their own data), *department*, or *staff*
+    (a token for one of the listed roles). A token for the wrong role gets 403, a missing or expired one 401.
+
+    **Errors.** Every error is JSON: `{ "error": "text" }`; invalid input is 400 with `issues`.
+    Responses carry `x-trace-id`; send the same header to follow a request through the logs and events.
+
+    **Rate limits.** Public lookups (`/api/public/cards/verify`, `/api/public/results`) are limited per client
+    address, the department merit list per token, candidate login per client address. Over the limit
+    the answer is 429 with a `retry-after` header (seconds).
+
+    **Privacy.** A wrong date of birth looks exactly like an unknown candidate. The QR check shows only
+    initials, centre and shift. Results are not served before their announced minute. Candidates reach
+    only their own records; staff endpoints never return another candidate's photo or answer sheet.
+
+    **Paging.** List endpoints take `after` (the last key seen) and `limit` and return `next`
+    (the key to pass as `after`, or null at the end).
+
+    **Formats.** JSON, except the admit card (`application/pdf`, with the version in `x-card-version`,
+    or `202` with the queue position while it is not ready) and uploads (raw bytes).
+
+    **Signed calls into the platform:** payment gateway callbacks (`x-gateway-signature`) and vendor
+    receipts (`x-vendor-signature`), both the hex HMAC-SHA256 of the exact request body. **Signed calls out of the
+    platform:** department notices (see `webhooks.departmentNotice`).
+tags:
+  - { name: registration }
+  - { name: exam }
+  - { name: evaluation }
+  - { name: cards }
+  - { name: public }
+  - { name: notifications }
+  - { name: simulators }
+servers:
+  - { url: 'http://localhost:3001', description: Registration }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        HS256 token with `sub` and `role` (candidate, controller, board, finance, expert, hub, helpdesk,
+        department), valid 8 hours. Staff tokens come from POST /api/auth/login; candidate tokens from
+        POST /api/applications or POST /api/auth/candidate.
+    gatewaySignature: { type: apiKey, in: header, name: x-gateway-signature, description: Hex HMAC-SHA256 of the raw body under the gateway secret }
+    vendorSignature: { type: apiKey, in: header, name: x-vendor-signature, description: Hex HMAC-SHA256 of the raw body under the vendor secret }
+    operatorToken: { type: apiKey, in: header, name: x-operator-token, description: Simulator control endpoints only }
+  parameters:
+    ApplicantId: { name: applicantId, in: path, required: true, schema: { type: string } }
+    After: { name: after, in: query, required: false, description: 'Last key seen; omit for the first page', schema: { type: string, default: '' } }
+    Limit: { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, default: 1000 } }
+    ReleaseId: { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    Channel: { name: channel, in: path, required: true, schema: { type: string, enum: [sms, whatsapp] } }
+  responses:
+    BadRequest: { description: Invalid input, content: { application/json: { schema: { $ref: '#/components/schemas/ValidationError' } } } }
+    Unauthorized: { description: No token, or the token is invalid or expired, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Forbidden: { description: The token's role may not call this, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    NotFound: { description: No such record, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Conflict: { description: The request conflicts with the current state, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    TooManyRequests:
+      description: Rate limit exceeded
+      headers: { retry-after: { description: Seconds to wait, schema: { type: integer } } }
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    ValidationError:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, enum: [Invalid request] }
+        issues: { type: array, items: { type: object } }
+    Token:
+      type: object
+      required: [token]
+      properties:
+        token: { type: string }
+    Shift: { type: integer, minimum: 1, maximum: 3 }
+    Seat:
+      type: object
+      required: [applicantId, centre, shift, seatNo]
+      properties:
+        applicantId: { type: string }
+        centre: { type: string }
+        shift: { $ref: '#/components/schemas/Shift' }
+        seatNo: { type: integer }
+    Objection:
+      type: object
+      properties:
+        id: { type: integer }
+        applicantId: { type: string }
+        shift: { $ref: '#/components/schemas/Shift' }
+        question: { type: integer, minimum: 1, maximum: 150 }
+        orderId: { type: string, description: 'OBJ-<applicantId>-<shift>-<question>; one per objection, so it is charged once' }
+        amountPaise: { type: integer, example: 10000 }
+        status: { type: string, enum: [awaiting-payment, paid, payment-failed, upheld, rejected] }
+        gatewayTxnId: { type: [string, 'null'] }
+        resolution: { type: [string, 'null'] }
+        refundId: { type: [string, 'null'], description: 'RFD-<id>; the gateway pays a refund ID once' }
+        refundStatus: { type: string, enum: [none, requested, refunded] }
+        refundedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+    CardState:
+      type: object
+      properties:
+        state: { type: string, enum: [not-started, pending, regenerating, ready] }
+        version: { type: [integer, 'null'] }
+        position: { type: [integer, 'null'], description: Place in the queue while not ready }
+        pendingTotal: { type: [integer, 'null'] }
+    CardCheck:
+      type: object
+      required: [status, valid, message]
+      properties:
+        status: { type: string, enum: [valid, replaced, forged, unknown] }
+        valid: { type: boolean }
+        message: { type: string }
+        name: { type: string, description: 'Initials only; present when valid' }
+        centre: { type: string }
+        shift: { $ref: '#/components/schemas/Shift' }
+        version: { type: integer }
+        latestVersion: { type: integer, description: Present when replaced }
+    Explanation:
+      type: object
+      description: Why a candidate's marks changed between two revisions
+      properties:
+        revision: { type: integer }
+        previousRevision: { type: integer }
+        reason: { type: string }
+        rawBefore: { type: number }
+        rawAfter: { type: number }
+        normalisedBefore: { type: number }
+        normalisedAfter: { type: number }
+        rankBefore: { type: [integer, 'null'] }
+        rankAfter: { type: [integer, 'null'] }
+        summary: { type: string }
+        changes:
+          type: array
+          items:
+            type: object
+            properties:
+              question: { type: integer }
+              answer: { type: string }
+              before: { type: string }
+              after: { type: string }
+              deltaQuarters: { type: integer }
+              why: { type: string }
+    ResultRevision:
+      type: object
+      properties:
+        revision: { type: integer }
+        publishedAt: { type: string, format: date-time }
+        reason: { type: string }
+        shift: { $ref: '#/components/schemas/Shift' }
+        rawMarks: { type: number }
+        normalisedMarks: { type: number, description: 'Two decimals' }
+        rank: { type: integer }
+        correct: { type: integer }
+        wrong: { type: integer }
+        blank: { type: integer }
+        explanation: { oneOf: [{ $ref: '#/components/schemas/Explanation' }, { type: object }, { type: 'null' }] }
+    ResultLookup:
+      type: object
+      properties:
+        found: { type: boolean }
+        published: { type: boolean }
+        applicantId: { type: string }
+        latest: { type: integer }
+        revisions: { type: array, description: Newest first, items: { $ref: '#/components/schemas/ResultRevision' } }
+    DepartmentNotice:
+      type: object
+      required: [noticeId, revision, publishAt, reason, candidates, meritList]
+      properties:
+        noticeId: { type: string, example: 'rev-2:DEP07' }
+        revision: { type: integer }
+        publishAt: { type: string, format: date-time }
+        reason: { type: string }
+        candidates: { type: integer, description: Number of results in the revision }
+        meritList: { type: string, description: 'Path of the department merit list, /api/department/merit?revision=N' }
+    VendorReceipt:
+      type: object
+      required: [messageId, idempotencyKey, status]
+      properties:
+        messageId: { type: string }
+        idempotencyKey: { type: string, description: 'delivery-<id>' }
+        status: { type: string, enum: [delivered, failed] }
+        at: { type: string, format: date-time }
+    ChaosRequest:
+      type: object
+      required: [name, after]
+      properties:
+        name: { type: string, description: 'Fault point, e.g. ingest, scoring, cards, notify-accepted' }
+        after: { type: integer, minimum: 0, description: Kill the worker on this many passes of the point }
+    GatewayReply:
+      type: object
+      required: [orderId, status, txnId, amountPaise]
+      properties:
+        orderId: { type: string }
+        status: { type: string, enum: [success, failed, pending, not_found] }
+        txnId: { type: [string, 'null'] }
+        amountPaise: { type: [integer, 'null'] }
+    CallbackPlan:
+      type: object
+      properties:
+        response: { type: string, enum: [ok, timeout], default: ok }
+        outcome: { type: string, enum: [success, failed], default: success }
+        callbacks:
+          type: array
+          items:
+            type: object
+            required: [delayMs]
+            properties:
+              delayMs: { type: integer, minimum: 0 }
+              status: { type: string, enum: [success, failed] }
+        statusQuery: { type: string, enum: [truthful, success, failed, pending, unavailable], default: truthful }
+security:
+  - bearer: []
+paths:
+  /api/auth/login:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      summary: Demo staff login
+      description: Rate limited per client address (default 60 a minute, STAFF_LOGIN_RATE_LIMIT_PER_MINUTE).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role, password]
+              properties:
+                role: { type: string, enum: [controller, board, finance, expert, hub, helpdesk, department] }
+                password: { type: string }
+      responses:
+        '200': { description: Token }
+        '401': { description: Wrong role or password }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/applications:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      summary: Apply; returns a token limited to this applicant
+      description: >-
+        The three preferences must be different districts, D01 to D30. Rate limited per client address (default 600 a minute,
+        APPLICATION_RATE_LIMIT_PER_MINUTE).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fullName, dateOfBirth, preferences]
+              properties:
+                fullName: { type: string, maxLength: 100 }
+                dateOfBirth: { type: string, format: date }
+                preferences: { type: array, minItems: 3, maxItems: 3, uniqueItems: true, items: { type: string, pattern: '^D(0[1-9]|[12]\d|30)$' } }
+                needsGroundFloor: { type: boolean, default: false }
+                needsScribe: { type: boolean, default: false }
+      responses:
+        '201': { description: applicantId and token }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/admin/applicants/{applicantId}/waiver:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      tags: [registration]
+      summary: Waive the exam fee for an eligible applicant (finance, controller)
+      description: >-
+        Recorded with who and why; the applicant becomes eligible and the exam service is told, in one transaction, as for a
+        confirmed payment. Repeating returns 200 and changes nothing. Refused with 409 once the fee is paid or any payment
+        attempt exists (a late gateway callback could still charge the applicant); a person must resolve those.
+      parameters: [{ $ref: '#/components/parameters/ApplicantId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        '200': { description: 'Already waived; nothing changed' }
+        '201': { description: 'Waived now' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: No such applicant }
+        '409': { description: Already paid, or a payment attempt exists }
+  /api/payments:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      summary: Pay the application fee; safe to repeat (candidate)
+      responses:
+        '200': { description: Fee status and payment; status stays pending if the gateway did not answer }
+  /api/payments/me:
+    get:
+      servers: [{ url: 'http://localhost:3001' }]
+      summary: Own fee status (candidate)
+      responses:
+        '200': { description: Fee status and payment }
+  /api/payments/callback:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      summary: Gateway notice; safe to repeat
+      security: [{ gatewaySignature: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GatewayReply' }
+      responses:
+        '200': { description: 'outcome: confirmed, duplicate, failed, stale-failure, no-change, amount-mismatch or conflicting-transaction' }
+        '401': { description: Bad signature }
+        '404': { description: Unknown order }
+  /api/admin/payments/{applicantId}:
+    get:
+      servers: [{ url: 'http://localhost:3001' }]
+      summary: Payment, every notice received and number of eligibility events (finance, controller)
+      parameters: [{ name: applicantId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Evidence }
+  /api/admin/payments/reconcile:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      summary: Query the gateway about old pending payments (finance, controller)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                olderThanMs: { type: integer, minimum: 0, default: 300000 }
+      responses:
+        '200': { description: What was checked }
+  /api/admin/clock/advance:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      summary: Move the platform clock forward; exists only with TEST_CONTROLS=1 (controller)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ms]
+              properties:
+                ms: { type: integer, minimum: 0 }
+      responses:
+        '200': { description: New time }
+  /charges:
+    post:
+      servers: [{ url: 'http://localhost:4001' }]
+      summary: Simulator - charge an order; a successful order is never charged again
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, amountPaise]
+              properties:
+                orderId: { type: string }
+                amountPaise: { type: integer, minimum: 1 }
+      responses:
+        '200': { description: GatewayReply, content: { application/json: { schema: { $ref: '#/components/schemas/GatewayReply' } } } }
+  /charges/{orderId}:
+    get:
+      servers: [{ url: 'http://localhost:4001' }]
+      summary: Simulator - status query
+      security: []
+      parameters: [{ name: orderId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: GatewayReply, content: { application/json: { schema: { $ref: '#/components/schemas/GatewayReply' } } } }
+        '503': { description: Switched to unavailable }
+  /control/plan:
+    post:
+      servers: [{ url: 'http://localhost:4001' }]
+      summary: Simulator - set how the next charge of an order behaves
+      security: [{ operatorToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, plan]
+              properties:
+                orderId: { type: string }
+                plan: { $ref: '#/components/schemas/CallbackPlan' }
+      responses:
+        '200': { description: Accepted }
+  /control/advance:
+    post:
+      servers: [{ url: 'http://localhost:4001' }]
+      summary: Simulator - move its clock and deliver due callbacks
+      security: [{ operatorToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ms]
+              properties:
+                ms: { type: integer, minimum: 0 }
+      responses:
+        '200': { description: Deliveries made }
+  /control/ledger/{orderId}:
+    get:
+      servers: [{ url: 'http://localhost:4001' }]
+      summary: Simulator - charge requests, successful charges and callbacks waiting
+      security: [{ operatorToken: [] }]
+      parameters: [{ name: orderId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Ledger }
+  /control/reset:
+    post:
+      servers: [{ url: 'http://localhost:4001' }]
+      summary: Simulator - forget all state
+      security: [{ operatorToken: [] }]
+      responses:
+        '200': { description: Reset }
+  /api/admin/eligibility/{applicantId}:
+    get:
+      servers: [{ url: 'http://localhost:3002' }]
+      summary: Whether Exam has received this applicant (controller)
+      parameters: [{ name: applicantId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: eligible true or false }
+  /api/admin/applicants/seed:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      summary: Generate synthetic eligible applicants (controller)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seed, count]
+              properties:
+                seed: { type: integer, minimum: 0 }
+                from: { type: integer, minimum: 0, default: 0 }
+                count: { type: integer, minimum: 1, maximum: 100000 }
+                districts: { type: integer, minimum: 3, maximum: 30, default: 30 }
+      responses:
+        '200': { description: Number inserted }
+  /api/admin/eligibility/announce:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      summary: Announce up to 100,000 eligible applicants; repeat until 0 (controller)
+      responses:
+        '200': { description: Number announced }
+  /api/admin/applicants/summary:
+    get:
+      servers: [{ url: 'http://localhost:3001' }]
+      summary: Applicant counts (controller)
+      responses:
+        '200': { description: Counts by fee status }
+  /api/admin/eligibility/count:
+    get:
+      servers: [{ url: 'http://localhost:3002' }]
+      summary: Applicants received by Exam (controller)
+      responses:
+        '200': { description: Count }
+  /api/admin/capacity:
+    post:
+      servers: [{ url: 'http://localhost:3002' }]
+      summary: Create an immutable demo capacity version (controller)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, generate]
+              properties:
+                label: { type: string }
+                generate:
+                  type: object
+                  required: [seed]
+                  properties:
+                    seed: { type: integer }
+                    centres: { type: integer, default: 450 }
+                    districts: { type: integer, default: 30 }
+                    minSeats: { type: integer, default: 200 }
+                    maxSeats: { type: integer, default: 1200 }
+                    basis:
+                      type: string
+                      enum: [per-shift, centre-total]
+                      default: per-shift
+                      description: >
+                        How the 200-1,200 figure is read (the brief does not say). per-shift: every shift of a centre has that many
+                        seats. centre-total: the figure is the centre's total over all three shifts. Recorded in the version's label.
+      responses:
+        '201': { description: 'capacityVersionId and the basis used' }
+  /api/admin/allocations:
+    post:
+      servers: [{ url: 'http://localhost:3002' }]
+      summary: Request an allocation run (controller)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [capacityVersionId]
+              properties:
+                capacityVersionId: { type: integer }
+                shiftPolicy: { type: string, enum: [balanced, in-order], default: balanced }
+                expectedApplicants: { type: integer }
+      responses:
+        '202': { description: runId }
+        '409': { description: Not all expected applicants received yet }
+  /api/admin/allocations/active:
+    get:
+      servers: [{ url: 'http://localhost:3002' }]
+      summary: The run in force, or null (controller)
+      responses:
+        '200': { description: Run }
+  /api/admin/allocations/{id}:
+    get:
+      servers: [{ url: 'http://localhost:3002' }]
+      summary: Run status and report (controller)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: 'status: requested, active, superseded or blocked' }
+        '404': { description: No such run }
+  /api/admin/allocations/{id}/verify:
+    get:
+      servers: [{ url: 'http://localhost:3002' }]
+      summary: Re-check a run against capacity and needs in SQL (controller)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Counts, hashes and violations }
+        '404': { description: No such run }
+  # ===================================================================== registration (additions)
+  /health/ready:
+    get:
+      summary: Ready when the service's database answers (every service; 503 when not)
+      security: []
+      responses:
+        '200': { description: ready }
+        '503': { description: not ready }
+  /health/live:
+    get:
+      summary: The process is up (every service)
+      security: []
+      responses:
+        '200': { description: ok }
+  /api/auth/candidate:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      tags: [registration]
+      summary: Candidate sign-in with applicant ID and date of birth (public)
+      description: A wrong ID and a wrong date answer alike (401). Rate limited per client address (600 a minute) and per applicant ID (20 attempts in 10 minutes, CANDIDATE_LOGIN_ATTEMPTS_PER_APPLICANT), so one candidate's date of birth cannot be guessed quickly; the cost is that someone can lock a candidate out for up to ten minutes.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applicantId, dateOfBirth]
+              properties:
+                applicantId: { type: string }
+                dateOfBirth: { type: string, format: date }
+      responses:
+        '200': { description: Token for this candidate only, content: { application/json: { schema: { $ref: '#/components/schemas/Token' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/photo:
+    put:
+      servers: [{ url: 'http://localhost:3001' }]
+      tags: [registration]
+      summary: Replace own photo (candidate)
+      description: >-
+        Body is the PNG image (up to 2 MB). Sending the same picture again changes nothing. A new picture raises
+        the photo version, and only this candidate's admit card is made again, in the urgent lane.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: { schema: { type: string, format: binary } }
+          image/png: { schema: { type: string, format: binary } }
+      responses:
+        '200':
+          description: Current photo version
+          content: { application/json: { schema: { type: object, properties: { applicantId: { type: string }, photoVersion: { type: integer } } } } }
+        '400': { description: Not a valid PNG, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/objections:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      tags: [registration]
+      summary: Object to one question and pay the Rs 100 fee (candidate)
+      description: >-
+        Filing the same objection again returns the same one and never charges twice: the order ID is derived from
+        applicant, shift and question. A failed payment can be retried on the same order. Only candidates who have
+        paid or been waived may object.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shift, question]
+              properties:
+                shift: { $ref: '#/components/schemas/Shift' }
+                question: { type: integer, minimum: 1, maximum: 150 }
+      responses:
+        '201': { description: The objection, content: { application/json: { schema: { $ref: '#/components/schemas/Objection' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/objections/me:
+    get:
+      servers: [{ url: 'http://localhost:3001' }]
+      tags: [registration]
+      summary: Own objections (candidate)
+      responses:
+        '200': { description: Objections, content: { application/json: { schema: { type: object, properties: { objections: { type: array, items: { $ref: '#/components/schemas/Objection' } } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/admin/objections/adjudicate:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      tags: [registration]
+      summary: Decide every paid objection to one question of one shift (expert, controller)
+      description: >-
+        Upheld objections are queued for a refund and refunded once; rejected ones are not. Deciding again changes
+        nothing, because only `paid` objections move.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shift, question, outcome, reason]
+              properties:
+                shift: { $ref: '#/components/schemas/Shift' }
+                question: { type: integer, minimum: 1, maximum: 150 }
+                outcome: { type: string, enum: [upheld, rejected] }
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: How many objections were decided, and the refund attempt for upheld ones
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  decided: { type: integer }
+                  refunds: { type: object, properties: { attempted: { type: integer }, refunded: { type: integer }, unanswered: { type: integer }, refused: { type: integer } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/objections/refunds/process:
+    post:
+      servers: [{ url: 'http://localhost:3001' }]
+      tags: [registration]
+      summary: Settle refunds that were asked for and not yet confirmed (finance, controller)
+      description: Safe to run repeatedly and from several workers; a refund ID is paid once at the gateway.
+      responses:
+        '200': { description: Counts attempted, refunded, unanswered, refused }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/objections/summary:
+    get:
+      servers: [{ url: 'http://localhost:3001' }]
+      tags: [registration]
+      summary: Objection and refund totals (finance, controller, board)
+      responses:
+        '200': { description: Counts by status and refund status, number paid, refunded and refund IDs }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/applicants/{applicantId}:
+    get:
+      servers: [{ url: 'http://localhost:3001' }]
+      tags: [registration]
+      summary: One applicant's profile (controller, helpdesk)
+      parameters: [{ $ref: '#/components/parameters/ApplicantId' }]
+      responses:
+        '200':
+          description: Profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  applicantId: { type: string }
+                  fullName: { type: string }
+                  dateOfBirth: { type: string, format: date }
+                  preferences: { type: array, items: { type: string } }
+                  needsGroundFloor: { type: boolean }
+                  needsScribe: { type: boolean }
+                  feeStatus: { type: string, enum: [unpaid, paid, waived] }
+                  photoVersion: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  # ===================================================================== exam (addition)
+  /api/admin/seats:
+    get:
+      servers: [{ url: 'http://localhost:3002' }]
+      tags: [exam]
+      summary: Seats of the allocation in force, paged by applicant ID (controller, helpdesk)
+      parameters:
+        - { $ref: '#/components/parameters/After' }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 5000, default: 1000 } }
+      responses:
+        '200':
+          description: Seats and the cursor for the next page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  seats: { type: array, items: { $ref: '#/components/schemas/Seat' } }
+                  next: { type: [string, 'null'] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  # ===================================================================== evaluation
+  /api/hub/batches:
+    post:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Open a scan batch with its manifest (hub)
+      description: >-
+        The manifest lists every sheet with the SHA-256 and size of its image and of the machine's reading of the marks.
+        Opening the same batch again with the same manifest is a no-op; a different manifest under the same ID is refused.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [batchId, sheets]
+              properties:
+                batchId: { type: string, maxLength: 100 }
+                sheets:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  items:
+                    type: object
+                    required: [sheetId, imageSha256, imageBytes, omrSha256, omrBytes]
+                    properties:
+                      sheetId: { type: string }
+                      imageSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+                      imageBytes: { type: integer, minimum: 1 }
+                      omrSha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+                      omrBytes: { type: integer, minimum: 1 }
+      responses:
+        '201': { description: Batch status, including the files still missing }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/hub/batches/{batchId}:
+    get:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Batch status and the files still missing, so an interrupted upload can resume (hub, controller)
+      parameters: [{ name: batchId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 'status open or ingested; parts expected and received; missing; outcomes per sheet (new, duplicate, corrupt, unreadable, flagged, conflict)' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/hub/batches/{batchId}/sheets/{sheetId}/{part}:
+    put:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Upload one file of one sheet (hub)
+      description: Raw bytes (up to 16 MB). Checked against the manifest checksum; a damaged file is 422 and is sent again. Repeating a stored file is harmless.
+      parameters:
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+        - { name: sheetId, in: path, required: true, schema: { type: string } }
+        - { name: part, in: path, required: true, schema: { type: string, enum: [image, omr] } }
+      requestBody:
+        required: true
+        content: { application/octet-stream: { schema: { type: string, format: binary } } }
+      responses:
+        '200': { description: Stored }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: Checksum or size does not match the manifest, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/hub/batches/{batchId}/complete:
+    post:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Say that every file was sent (hub)
+      description: Announces the batch once (event scans.batch-uploaded); refused while files are missing. Repeating it is harmless.
+      parameters: [{ name: batchId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '202': { description: Accepted for ingestion }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/admin/keys:
+    post:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Add a new version of one shift's answer key (expert, controller)
+      description: 150 entries; each is the accepted letters (`B`, or `AC` when several answers count) or `!` for a dropped question. Existing versions are never edited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shift, answers, reason]
+              properties:
+                shift: { $ref: '#/components/schemas/Shift' }
+                answers: { type: array, minItems: 150, maxItems: 150, items: { type: string } }
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '201': { description: Key id and version, content: { application/json: { schema: { type: object, properties: { id: { type: integer }, shift: { type: integer }, version: { type: integer } } } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    get:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: List key versions without their answers (expert, controller, board, helpdesk)
+      responses:
+        '200': { description: Keys }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/keys/{id}:
+    get:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: One key version with its answers (expert, controller)
+      parameters: [{ $ref: '#/components/parameters/ReleaseId' }]
+      responses:
+        '200': { description: Key }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/admin/releases:
+    post:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Create a key release (one key version per shift) and start scoring (expert, controller)
+      description: Every sheet whose shift now has a different key version gets an additional score; earlier scores stay on record.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, reason, keys]
+              properties:
+                label: { type: string, maxLength: 100 }
+                reason: { type: string, maxLength: 500 }
+                keys:
+                  type: object
+                  required: ['1', '2', '3']
+                  description: Key id for each shift
+                  properties: { '1': { type: integer }, '2': { type: integer }, '3': { type: integer } }
+      responses:
+        '201': { description: Release id, content: { application/json: { schema: { type: object, properties: { releaseId: { type: integer } } } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    get:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: List releases, newest first (expert, controller, board)
+      responses:
+        '200': { description: Releases }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/releases/{id}:
+    get:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Release, scoring progress and shift statistics (expert, controller, board)
+      parameters: [{ $ref: '#/components/parameters/ReleaseId' }]
+      responses:
+        '200': { description: 'release (with key ids), progress (sheets, scoreable, scored, missing, blocking, normalised, complete), stats' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/admin/releases/{id}/normalise:
+    post:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Compute shift and overall statistics, normalised marks and ranks (expert, controller)
+      description: >-
+        normalised = (raw - shift mean) / shift SD x overall SD + overall mean, rounded to 2 decimals (population SD).
+        Refused with 409 unless every sheet is scored under this release and nothing waits for a person. Repeating it is harmless.
+      parameters: [{ $ref: '#/components/parameters/ReleaseId' }]
+      responses:
+        '200': { description: Progress }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/admin/releases/{id}/publish:
+    post:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Schedule a numbered result revision for an announced minute (board, controller)
+      description: >-
+        409 unless the release is the latest, normalised and fully scored, and the previous revision is already live.
+        Candidates see nothing before `publishAt`. A revision after the first records an explanation for every candidate whose marks or rank changed.
+      parameters: [{ $ref: '#/components/parameters/ReleaseId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [publishAt, reason]
+              properties:
+                publishAt: { type: string, format: date-time }
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '201': { description: Revision number and minute, content: { application/json: { schema: { type: object, properties: { revision: { type: integer }, publishAt: { type: string, format: date-time } } } } } }
+        '400': { description: The minute is in the past, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/admin/revisions:
+    get:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Result revisions, newest first (board, controller, helpdesk)
+      responses:
+        '200': { description: Revisions with reason and minute }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/review/sheets:
+    get:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Sheets waiting for a person (expert, controller)
+      parameters: [{ name: status, in: query, schema: { type: string, enum: [unreadable, corrupt, flagged], default: unreadable } }]
+      responses:
+        '200': { description: Sheets }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/review/sheets/{sheetId}/resolve:
+    post:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Enter the answers of a sheet the machine could not read (expert)
+      parameters: [{ name: sheetId, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [answers]
+              properties:
+                answers: { type: string, description: '150 characters from A-D and "-" for blank' }
+      responses:
+        '200': { description: Resolved; the sheet is scored }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/admin/overview:
+    get:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Counts of sheets by status, batches, subjects, scores, releases and revisions (controller, board, expert, helpdesk, hub)
+      responses:
+        '200': { description: Overview }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/sheets/check:
+    post:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: For up to 5,000 sheet IDs, how many are on record, which are missing, and the most scores any one has (controller)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sheetIds]
+              properties:
+                sheetIds: { type: array, minItems: 1, maxItems: 5000, items: { type: string } }
+      responses:
+        '200': { description: requested, found, missing, byStatus, maxScoresPerSheet }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/audit:
+    get:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Latest 200 audit entries (controller, board)
+      parameters: [{ name: level, in: query, schema: { type: string, enum: [info, alert] } }]
+      responses:
+        '200': { description: Entries }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/merit:
+    get:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Merit list of a release, best rank first (board, controller)
+      description: Order is normalised marks, then fewer wrong answers, then earlier date of birth (then applicant ID, only to make the order total).
+      parameters:
+        - { name: releaseId, in: query, required: true, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
+      responses:
+        '200': { description: Rows with rank, applicant, name, shift, raw marks, normalised marks, wrong answers }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/marks/{applicantId}:
+    get:
+      servers: [{ url: 'http://localhost:3003' }]
+      tags: [evaluation]
+      summary: Everything behind one candidate's marks - sheet image, key versions, normalisation version, revisions (controller, helpdesk)
+      parameters: [{ $ref: '#/components/parameters/ApplicantId' }]
+      responses:
+        '200': { description: Trace }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  # ===================================================================== cards
+  /api/cards/me:
+    get:
+      servers: [{ url: 'http://localhost:3004' }]
+      tags: [cards]
+      summary: Status of own admit card (candidate)
+      responses:
+        '200': { description: State, version and place in the queue, content: { application/json: { schema: { $ref: '#/components/schemas/CardState' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/cards/me/download:
+    get:
+      servers: [{ url: 'http://localhost:3004' }]
+      tags: [cards]
+      summary: Download own admit card (candidate)
+      description: Only the current version is served. While it is not ready the answer is 202 with the queue position instead.
+      responses:
+        '200':
+          description: The PDF (photo, centre, shift, QR code)
+          headers: { x-card-version: { schema: { type: integer } } }
+          content: { application/pdf: { schema: { type: string, format: binary } } }
+        '202': { description: Not ready yet, content: { application/json: { schema: { $ref: '#/components/schemas/CardState' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/cards/generate:
+    post:
+      servers: [{ url: 'http://localhost:3004' }]
+      tags: [cards]
+      summary: Create a card record for every seated candidate and queue the bulk run (controller)
+      description: With `expectedCandidates`, 409 until Cards has heard about exactly that many. Repeating it is harmless.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expectedCandidates: { type: integer, minimum: 0 }
+      responses:
+        '202': { description: Records created and chunks queued }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/admin/cards/progress:
+    get:
+      servers: [{ url: 'http://localhost:3004' }]
+      tags: [cards]
+      summary: Cards total, ready, pending and stale (controller, board, helpdesk)
+      responses:
+        '200': { description: Progress }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/cards/verify:
+    get:
+      servers: [{ url: 'http://localhost:3004' }]
+      tags: [cards]
+      summary: Read every current card back from storage and check it - the no-gaps, no-duplicates proof (controller)
+      description: Slow on a large run; reads every card.
+      responses:
+        '200': { description: 'checked, missingObjects, checksum mismatches, versionsGeneratedTwice, candidatesWithReplacedCards, plus progress' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/cards/reconcile:
+    post:
+      servers: [{ url: 'http://localhost:3004' }]
+      tags: [cards]
+      summary: Repair lost or damaged card files and requeue stalled work; report files nobody recorded (controller)
+      description: >
+        A card recorded as ready whose file is missing or fails its checksum is made unavailable, queued to be made again
+        (same version, so its QR code stays valid) and written to the audit trail as `repaired`. Waiting cards with no queued
+        work are queued again. Files under cards/ that no committed card recorded are reported as orphans and never deleted.
+        `repair: false` only reports. Safe to repeat.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                repair: { type: boolean, default: true }
+      responses:
+        '200': { description: 'checked, damaged (with sample), waitingChunksQueued, objectsScanned, orphanObjects (with sample)' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/cards/{applicantId}:
+    get:
+      servers: [{ url: 'http://localhost:3004' }]
+      tags: [cards]
+      summary: One candidate's card record and its history (controller, helpdesk)
+      parameters: [{ $ref: '#/components/parameters/ApplicantId' }]
+      responses:
+        '200': { description: card and history }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/cards/lanes/bulk:
+    post:
+      servers: [{ url: 'http://localhost:3004' }]
+      tags: [cards]
+      summary: Pause or resume the bulk lane (controller)
+      description: Back-pressure by hand. The urgent lane (replacement cards) keeps running.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paused]
+              properties:
+                paused: { type: boolean }
+      responses:
+        '200': { description: Lane state }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  # ===================================================================== public
+  /api/public/cards/verify:
+    get:
+      servers: [{ url: 'http://localhost:3005' }]
+      tags: [public]
+      summary: Check an admit card from its QR text (public)
+      description: >-
+        The code is checked for forgery without any lookup, then against the read model. Shows validity, initials,
+        centre and shift only. A replaced or withdrawn card is `replaced`. Rate limited per client address.
+      security: []
+      parameters: [{ name: token, in: query, required: true, schema: { type: string, minLength: 10, maxLength: 300 } }]
+      responses:
+        '200': { description: Check result, content: { application/json: { schema: { $ref: '#/components/schemas/CardCheck' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/public/results:
+    get:
+      servers: [{ url: 'http://localhost:3005' }]
+      tags: [public]
+      summary: A candidate looks up their own result (public, with applicant ID and date of birth)
+      description: >-
+        Before the first announced minute the answer is 200 `{ published: false }`. Afterwards a wrong ID and a wrong date
+        of birth both give 404. Every live revision is returned, newest first, with its reason and the explanation of any change.
+        Rate limited per client address.
+      security: []
+      parameters:
+        - { name: applicantId, in: query, required: true, schema: { type: string } }
+        - { name: dob, in: query, required: true, schema: { type: string, format: date } }
+      responses:
+        '200': { description: Result or not-yet-published, content: { application/json: { schema: { $ref: '#/components/schemas/ResultLookup' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/public/results/status:
+    get:
+      servers: [{ url: 'http://localhost:3005' }]
+      tags: [public]
+      summary: Which revisions are live now (public)
+      security: []
+      responses:
+        '200': { description: Platform time and live revision numbers, content: { application/json: { schema: { type: object, properties: { now: { type: string, format: date-time }, live: { type: array, items: { type: integer } } } } } } }
+  /api/public/cards/me:
+    get:
+      servers: [{ url: 'http://localhost:3005' }]
+      tags: [public]
+      summary: Is my card ready - served from the read model, so it works while Cards is down (candidate)
+      responses:
+        '200': { description: 'state not-ready, regenerating or ready (with version, centre, shift)' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/department/merit:
+    get:
+      servers: [{ url: 'http://localhost:3005' }]
+      tags: [public]
+      summary: Merit list of a live revision, best rank first (department)
+      description: >-
+        Only applicant ID, rank, normalised marks and shift: no names, birth dates or answers. Paged by rank
+        (`after` is a rank). 404 until the revision is live. Rate limited per token.
+      parameters:
+        - { name: revision, in: query, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: after, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 500 } }
+      responses:
+        '200':
+          description: A page of the list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revision: { type: integer }
+                  total: { type: integer }
+                  publishedAt: { type: string, format: date-time }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        applicantId: { type: string }
+                        rank: { type: integer }
+                        normalised: { type: number }
+                        shift: { $ref: '#/components/schemas/Shift' }
+                  next: { type: [integer, 'null'], description: Pass as `after` for the next page }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/admin/publication:
+    get:
+      servers: [{ url: 'http://localhost:3005' }]
+      tags: [public]
+      summary: Revisions held by the read model, which are live, and row counts (controller, board, helpdesk)
+      responses:
+        '200': { description: now, revisions, liveCount, counts of cards, results and revisions }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  # ===================================================================== notifications
+  /api/webhooks/{channel}/receipt:
+    post:
+      servers: [{ url: 'http://localhost:3006' }]
+      tags: [notifications]
+      summary: A vendor reports what happened to a message (vendor, signed)
+      description: >-
+        Repeats, late arrivals and out-of-order receipts are fine: `delivered` is final, a failure never overrides it.
+        Outcome is `delivered`, `failed`, `duplicate` or `unknown`.
+      security: [{ vendorSignature: [] }]
+      parameters: [{ $ref: '#/components/parameters/Channel' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/VendorReceipt' } } }
+      responses:
+        '200': { description: Outcome, content: { application/json: { schema: { type: object, properties: { outcome: { type: string } } } } } }
+        '401': { description: Bad signature, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /api/notifications/me:
+    get:
+      servers: [{ url: 'http://localhost:3006' }]
+      tags: [notifications]
+      summary: What was sent to me, by revision and channel (candidate)
+      responses:
+        '200': { description: Notifications }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/notifications/summary:
+    get:
+      servers: [{ url: 'http://localhost:3006' }]
+      tags: [notifications]
+      summary: Notifications held, active, reached, unreached; deliveries per channel and status; department notices (controller, board, helpdesk)
+      responses:
+        '200': { description: Summary, including duplicateChannelDeliveries (must be 0) }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/notifications/candidate/{applicantId}:
+    get:
+      servers: [{ url: 'http://localhost:3006' }]
+      tags: [notifications]
+      summary: Notifications of one candidate (controller, helpdesk)
+      parameters: [{ $ref: '#/components/parameters/ApplicantId' }]
+      responses:
+        '200': { description: Notifications }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/notifications/lanes/{channel}:
+    post:
+      servers: [{ url: 'http://localhost:3006' }]
+      tags: [notifications]
+      summary: Pause or resume sending on one channel; nothing queued is lost (controller)
+      parameters: [{ $ref: '#/components/parameters/Channel' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paused]
+              properties:
+                paused: { type: boolean }
+      responses:
+        '200': { description: Lane state }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/notifications/audit:
+    get:
+      servers: [{ url: 'http://localhost:3006' }]
+      tags: [notifications]
+      summary: Latest 200 notification audit entries (controller, board)
+      responses:
+        '200': { description: Entries }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/departments:
+    get:
+      servers: [{ url: 'http://localhost:3006' }]
+      tags: [notifications]
+      summary: Each department's notice status per revision (controller, board, helpdesk, department)
+      responses:
+        '200': { description: 'Rows: department, revision, status (held, queued, sending, delivered, dead), attempts, last error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/departments/seed:
+    post:
+      servers: [{ url: 'http://localhost:3006' }]
+      tags: [notifications]
+      summary: Register demo departments DEP01.. with their notice address (controller)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseUrl]
+              properties:
+                count: { type: integer, minimum: 1, maximum: 100, default: 40 }
+                baseUrl: { type: string, format: uri, description: 'Notices go to <baseUrl>/dept/<id>/notify' }
+      responses:
+        '200': { description: Number registered }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/admin/departments/{id}/redeliver:
+    post:
+      servers: [{ url: 'http://localhost:3006' }]
+      tags: [notifications]
+      summary: Put a parked (dead) notice back in the queue (controller)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                revision: { type: integer }
+      responses:
+        '200': { description: Number requeued }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  # ===================================================================== fault injection (evaluation, cards, notifications)
+  /api/admin/chaos:
+    post:
+      servers: [{ url: 'http://localhost:3003' }, { url: 'http://localhost:3004' }, { url: 'http://localhost:3006' }]
+      tags: [evaluation, cards, notifications]
+      summary: Arm a worker fault point (controller; only with TEST_CONTROLS=1)
+      description: >-
+        Exists on Evaluation (ingest, scoring), Cards (cards) and Notifications (notify-accepted). The worker dies (exit 137)
+        or, in tests, throws, after the given number of passes; the message is redelivered.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ChaosRequest' } } }
+      responses:
+        '200': { description: Armed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Test controls are off }
+  /api/admin/chaos/{name}:
+    get:
+      servers: [{ url: 'http://localhost:3003' }, { url: 'http://localhost:3004' }, { url: 'http://localhost:3006' }]
+      tags: [evaluation, cards, notifications]
+      summary: Is the fault point still armed (null means it has fired) (controller; only with TEST_CONTROLS=1)
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: armed, content: { application/json: { schema: { type: object, properties: { armed: { type: [string, 'null'] } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  # ===================================================================== simulators (additions)
+  /control/generate:
+    post:
+      servers: [{ url: 'http://localhost:4002' }]
+      tags: [simulators]
+      summary: Scanning hub - generate a batch of sheets from a seed
+      security: [{ operatorToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [batchId, sheets]
+              properties:
+                batchId: { type: string }
+                seed: { type: integer, default: 1 }
+                sheets: { type: array, items: { type: object, required: [applicantId, shift], properties: { applicantId: { type: string }, shift: { $ref: '#/components/schemas/Shift' }, sheetId: { type: string } } } }
+                keys: { type: object, description: 'Key per shift so marks look realistic', additionalProperties: { type: array, items: { type: string } } }
+                unreadable: { type: integer, minimum: 0, default: 0 }
+                corrupt: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200': { description: Sheet IDs }
+  /control/upload:
+    post:
+      servers: [{ url: 'http://localhost:4002' }]
+      tags: [simulators]
+      summary: Scanning hub - upload a generated batch, optionally breaking halfway or damaging files
+      security: [{ operatorToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [batchId]
+              properties:
+                batchId: { type: string }
+                breakAfterParts: { type: integer, minimum: 0 }
+                damageInTransit: { type: integer, minimum: 0, default: 0 }
+                complete: { type: boolean, default: true }
+                resume: { type: boolean, default: true }
+      responses:
+        '200': { description: sent, rejected, interrupted, completed }
+  /control/batches/{batchId}/answers:
+    get:
+      servers: [{ url: 'http://localhost:4002' }]
+      tags: [simulators]
+      summary: Scanning hub - what the scanner read from each sheet
+      security: [{ operatorToken: [] }]
+      parameters: [{ name: batchId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Answers by sheet ID }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/messages:
+    post:
+      servers: [{ url: 'http://localhost:4003' }, { url: 'http://localhost:4004' }]
+      tags: [simulators]
+      summary: SMS (4003) and WhatsApp (4004) vendors - accept a message
+      description: >-
+        Idempotent on `idempotencyKey`. 202 only means accepted: the SMS vendor silently drops about 2% and is limited to 100 a second
+        (429 with retry-after); a receipt follows later for the rest.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to, text, idempotencyKey]
+              properties:
+                to: { type: string }
+                text: { type: string, maxLength: 1000 }
+                idempotencyKey: { type: string, maxLength: 100 }
+      responses:
+        '200': { description: Same key sent again - the same message, nothing more sent }
+        '202': { description: Accepted, content: { application/json: { schema: { type: object, properties: { messageId: { type: string } } } } } }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { description: Vendor switched to unavailable }
+  /control/config:
+    post:
+      servers: [{ url: 'http://localhost:4003' }, { url: 'http://localhost:4004' }]
+      tags: [simulators]
+      summary: Vendor - change rate, drop rate, failure rate, receipt delay, duplicate receipts, down
+      security: [{ operatorToken: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ratePerSecond: { type: integer }
+                dropRate: { type: number, minimum: 0, maximum: 1 }
+                failRate: { type: number, minimum: 0, maximum: 1 }
+                receiptDelayMs: { type: integer }
+                duplicateReceipts: { type: boolean }
+                down: { type: boolean }
+                seed: { type: integer }
+      responses:
+        '200': { description: Current configuration }
+  /control/stats:
+    get:
+      servers: [{ url: 'http://localhost:4003' }, { url: 'http://localhost:4004' }]
+      tags: [simulators]
+      summary: Vendor - accepted, deduplicated, rate limited, delivered, dropped, failed, cost
+      security: [{ operatorToken: [] }]
+      responses:
+        '200': { description: Counters }
+  /dept/{id}/notify:
+    post:
+      servers: [{ url: 'http://localhost:4005' }]
+      tags: [simulators]
+      summary: Department simulator - receive a signed notice (the same call every real department receives; see webhooks.departmentNotice)
+      security: []
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/DepartmentNotice' } } }
+      responses:
+        '200': { description: 'received, or already-received for a repeat of the same notice' }
+        '401': { description: Bad signature }
+        '503': { description: Department switched to down }
+  /control/departments/{id}:
+    post:
+      servers: [{ url: 'http://localhost:4005' }]
+      tags: [simulators]
+      summary: Department simulator - set a department's behaviour
+      security: [{ operatorToken: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode: { type: string, enum: [ok, down, slow, refuse] }
+      responses:
+        '200': { description: Mode set }
+  /control/departments:
+    get:
+      servers: [{ url: 'http://localhost:4005' }]
+      tags: [simulators]
+      summary: Department simulator - notices seen, repeats, bad signatures per department
+      security: [{ operatorToken: [] }]
+      responses:
+        '200': { description: Departments }
+  /refunds:
+    post:
+      servers: [{ url: 'http://localhost:4001' }]
+      tags: [simulators]
+      summary: Payment gateway simulator - refund a charge; idempotent on the refund ID, never more than was charged
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refundId, orderId, amountPaise]
+              properties:
+                refundId: { type: string }
+                orderId: { type: string }
+                amountPaise: { type: integer, minimum: 1 }
+      responses:
+        '200': { description: Refunded (also for a repeat of the same refund ID) }
+        '409': { description: Would exceed the amount charged }
+        '422': { description: No successful charge for that order }
+  /control/refund-faults:
+    post:
+      servers: [{ url: 'http://localhost:4001' }]
+      tags: [simulators]
+      summary: Payment gateway simulator - lose the answer to every Nth first refund request
+      security: [{ operatorToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [timeoutEvery]
+              properties:
+                timeoutEvery: { type: integer, minimum: 0 }
+      responses:
+        '200': { description: Setting }
+  /control/refunds:
+    get:
+      servers: [{ url: 'http://localhost:4001' }]
+      tags: [simulators]
+      summary: Payment gateway simulator - refund totals and repeat counts
+      security: [{ operatorToken: [] }]
+      responses:
+        '200': { description: distinctRefunds, totalRefundedPaise, requests, duplicateRequests, overRefundRejected, mostRefundedOnOneOrder }
+webhooks:
+  departmentNotice:
+    post:
+      tags: [notifications]
+      summary: Signed notice the Notifications service sends to each department when a result revision goes live
+      description: |-
+        One notice per department per revision, sent at the announced minute, at least once: a failure (non-2xx or no
+        answer within 5 seconds) is retried with exponential backoff, then parked as `dead` for a person to requeue
+        (`POST /api/admin/departments/{id}/redeliver`). The department must treat a repeated `x-notice-id` as already received.
+
+        **Headers:** `x-signature`, `x-notice-id` (equals `noticeId` in the body, e.g. `rev-2:DEP07`), `content-type: application/json`.
+
+        **Verify:** compute the hex HMAC-SHA256 of the exact request body bytes (not re-serialised JSON) with the department's
+        secret and compare with `x-signature` in constant time. The department's secret is HMAC-SHA256 hex of
+        `department:<departmentId>` under a master value held by the platform; each department is given only its own.
+        Reject with 401 on a mismatch.
+
+        The notice names the revision; the department then reads the merit list with its own token at
+        `GET /api/department/merit?revision=N` (paged by rank). The notice holds no personal data.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/DepartmentNotice' } } }
+      responses:
+        '200': { description: Received (or already received) }
+        '401': { description: Signature does not match }
