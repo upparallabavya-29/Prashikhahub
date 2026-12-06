@@ -1,0 +1,32 @@
+# Secrets: never commit private keys or production secrets
+.secrets/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Project-local caches and temporary files (kept on the project drive)
+.cache/
+.tmp/
+
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Test and run artifacts
+artifacts/
+*.log
+
+# Editor and OS
+.vscode/
+.idea/
+.claude/
+.playwright-mcp/
+Thumbs.db
+.DS_Store
+
+# Browser-automation output (screenshots, downloads, logs)
+.playwright-mcp/

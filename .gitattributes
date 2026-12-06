@@ -1,0 +1,5 @@
+# Linux containers run these files, so line endings stay LF whatever core.autocrlf says
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary
